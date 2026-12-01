@@ -8,7 +8,7 @@ import time
 
 import pytest
 from conftest import free_udp_port
-from hue_entertainment.dtls_psk import DTLSPSKServer
+from hue_entertainment.dtls_psk import DTLSPSKServer, _openssl
 
 TEST_PSK_IDENTITY = "test-user-abc123"
 TEST_PSK_KEY = bytes.fromhex("deadbeefcafebabe1234567890abcdef")
@@ -348,3 +348,25 @@ class TestSessionControl:
             assert frames == []
         finally:
             await server.async_stop()
+
+
+# --- cffi bindings ----------------------------------------------------------
+
+
+def test_cdef_function_list_parsed() -> None:
+    """The declared-function list holds functions only, not typedefs or comments."""
+    names = _openssl.DECLARED_FUNCTIONS
+    assert "DTLSv1_listen" in names
+    assert "ERR_get_error" in names
+    assert "psk_server_cb_t" not in names
+    assert all(name.isidentifier() and name[0].isupper() for name in names)
+
+
+@pytest.mark.parametrize("name", _openssl.DECLARED_FUNCTIONS)
+def test_cdef_function_resolves(name: str) -> None:
+    """Every function in the ABI-mode cdef is a real exported symbol of libssl.
+
+    ABI mode never checks the cdef against headers; a declared macro (such as
+    SSL_set_mtu) would only fail when first called.
+    """
+    getattr(_openssl.libssl, name)
