@@ -20,7 +20,7 @@ from ._openssl import (
     SSL_ERROR_ZERO_RETURN,
     ffi,
     get_error_string,
-    libssl,
+    load_libssl,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -72,6 +72,8 @@ class DTLSPSKServer:
         cipher_list: str = "PSK-AES128-GCM-SHA256",
         session_end_callback: Callable[[str], Any] | None = None,
     ) -> None:
+        """Raise OpenSSLUnavailable if libssl cannot be loaded."""
+        self._lib = load_libssl()
         self._host = host
         self._port = port
         self._psk_callback = psk_callback
@@ -149,7 +151,7 @@ class DTLSPSKServer:
                 _LOGGER.warning("DTLS server thread did not exit in time")
 
         if self._ssl_ctx != ffi.NULL:
-            libssl.SSL_CTX_free(self._ssl_ctx)
+            self._lib.SSL_CTX_free(self._ssl_ctx)
             self._ssl_ctx = ffi.NULL
 
         self._psk_cb_handle = None
@@ -175,8 +177,8 @@ class DTLSPSKServer:
 
     def _setup_ctx(self) -> None:
         """Create and configure the SSL_CTX."""
-        method = libssl.DTLS_server_method()
-        self._ssl_ctx = libssl.SSL_CTX_new(method)
+        method = self._lib.DTLS_server_method()
+        self._ssl_ctx = self._lib.SSL_CTX_new(method)
         if self._ssl_ctx == ffi.NULL:
             raise RuntimeError(f"SSL_CTX_new failed: {get_error_string()}")
 
@@ -185,15 +187,15 @@ class DTLSPSKServer:
             "unsigned int(SSL *, const char *, unsigned char *, unsigned int)",
             self._psk_server_callback,
         )
-        libssl.SSL_CTX_set_psk_server_callback(self._ssl_ctx, self._psk_cb_handle)
+        self._lib.SSL_CTX_set_psk_server_callback(self._ssl_ctx, self._psk_cb_handle)
 
         # The suite Hue bridges use; don't depend on the host OpenSSL's defaults
-        if libssl.SSL_CTX_set_cipher_list(self._ssl_ctx, self._cipher_list.encode()) != 1:
+        if self._lib.SSL_CTX_set_cipher_list(self._ssl_ctx, self._cipher_list.encode()) != 1:
             raise RuntimeError(f"SSL_CTX_set_cipher_list failed: {get_error_string()}")
 
         # Cookie callbacks for DTLSv1_listen
-        libssl.SSL_CTX_set_cookie_generate_cb(self._ssl_ctx, _cookie_generate)
-        libssl.SSL_CTX_set_cookie_verify_cb(self._ssl_ctx, _cookie_verify)
+        self._lib.SSL_CTX_set_cookie_generate_cb(self._ssl_ctx, _cookie_generate)
+        self._lib.SSL_CTX_set_cookie_verify_cb(self._ssl_ctx, _cookie_verify)
 
     def _serve_loop(self) -> None:
         """Main server loop — runs in a background thread."""
@@ -228,35 +230,35 @@ class DTLSPSKServer:
 
     def _accept_and_stream(self) -> None:
         """Wait for a DTLS client, handshake, and read frames."""
-        ssl = libssl.SSL_new(self._ssl_ctx)
+        ssl = self._lib.SSL_new(self._ssl_ctx)
         if ssl == ffi.NULL:
             raise RuntimeError(f"SSL_new failed: {get_error_string()}")
 
         try:
             self._do_accept_and_stream(ssl)
         finally:
-            libssl.SSL_shutdown(ssl)
-            libssl.SSL_free(ssl)
+            self._lib.SSL_shutdown(ssl)
+            self._lib.SSL_free(ssl)
 
     def _do_accept_and_stream(self, ssl) -> None:
         """Inner accept + stream logic for a single DTLS session."""
         # Create a datagram BIO from our socket
         assert self._sock is not None, "socket closed before accept"
-        bio = libssl.BIO_new_dgram(self._sock.fileno(), BIO_NOCLOSE)
+        bio = self._lib.BIO_new_dgram(self._sock.fileno(), BIO_NOCLOSE)
         if bio == ffi.NULL:
             raise RuntimeError(f"BIO_new_dgram failed: {get_error_string()}")
 
-        libssl.SSL_set_bio(ssl, bio, bio)
+        self._lib.SSL_set_bio(ssl, bio, bio)
 
         # Listen for a ClientHello (with cookie exchange)
-        client_addr = libssl.BIO_ADDR_new()
+        client_addr = self._lib.BIO_ADDR_new()
         if client_addr == ffi.NULL:
             raise RuntimeError("BIO_ADDR_new failed")
 
         try:
-            ret = libssl.DTLSv1_listen(ssl, client_addr)
+            ret = self._lib.DTLSv1_listen(ssl, client_addr)
             if ret <= 0:
-                err = libssl.SSL_get_error(ssl, ret)
+                err = self._lib.SSL_get_error(ssl, ret)
                 if not self._running:
                     return
                 if ret == 0 or err == SSL_ERROR_WANT_READ:
@@ -270,17 +272,17 @@ class DTLSPSKServer:
                     f"DTLSv1_listen failed (ret={ret}, err={err}): {get_error_string()}"
                 )
         finally:
-            libssl.BIO_ADDR_free(client_addr)
+            self._lib.BIO_ADDR_free(client_addr)
 
         _LOGGER.debug("DTLS ClientHello received, performing handshake...")
 
         # Complete the handshake (retry on receive timeouts up to read_timeout)
         deadline = time.monotonic() + self._read_timeout
         while True:
-            ret = libssl.SSL_do_handshake(ssl)
+            ret = self._lib.SSL_do_handshake(ssl)
             if ret == 1:
                 break
-            err = libssl.SSL_get_error(ssl, ret)
+            err = self._lib.SSL_get_error(ssl, ret)
             if not self._running:
                 return
             if err == SSL_ERROR_WANT_READ and time.monotonic() < deadline:
@@ -311,9 +313,9 @@ class DTLSPSKServer:
             if self._abort.is_set():
                 _LOGGER.info("DTLS session ended by the bridge")
                 return "aborted"
-            ret = libssl.SSL_read(ssl, buf, _READ_BUF_SIZE)
+            ret = self._lib.SSL_read(ssl, buf, _READ_BUF_SIZE)
             if ret <= 0:
-                err = libssl.SSL_get_error(ssl, ret)
+                err = self._lib.SSL_get_error(ssl, ret)
                 if err == SSL_ERROR_ZERO_RETURN:
                     _LOGGER.info("DTLS client disconnected cleanly")
                     return "closed"

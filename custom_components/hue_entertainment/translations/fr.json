@@ -123,6 +123,9 @@
   "exceptions": {
     "no_bridge_loaded": {
       "message": "Aucun pont de divertissement Hue n'est chargé."
+    },
+    "openssl_unavailable": {
+      "message": "Le streaming de divertissement nécessite OpenSSL 3 (libssl), qui n'a pas pu être chargé : {error}"
     }
   }
 }

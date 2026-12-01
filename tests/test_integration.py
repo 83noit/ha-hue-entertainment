@@ -108,6 +108,21 @@ async def test_bind_failure_raises_not_ready(hass: HomeAssistant) -> None:
     assert entry.state is ConfigEntryState.SETUP_RETRY
 
 
+async def test_missing_openssl_fails_setup_without_retry(hass: HomeAssistant) -> None:
+    from custom_components.hue_entertainment.dtls_psk import OpenSSLUnavailable
+
+    entry = _entry()
+    entry.add_to_hass(hass)
+    with patch(
+        "custom_components.hue_entertainment.load_libssl",
+        side_effect=OpenSSLUnavailable("cannot load libssl.so.3"),
+    ):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert "libssl.so.3" in (entry.reason or "")
+
+
 # ---------------------------------------------------------------------------
 # Entertainment lifecycle
 # ---------------------------------------------------------------------------

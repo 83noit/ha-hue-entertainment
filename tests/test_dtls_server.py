@@ -369,4 +369,26 @@ def test_cdef_function_resolves(name: str) -> None:
     ABI mode never checks the cdef against headers; a declared macro (such as
     SSL_set_mtu) would only fail when first called.
     """
-    getattr(_openssl.libssl, name)
+    getattr(_openssl.load_libssl(), name)
+
+
+def test_missing_libssl_raises_openssl_unavailable(monkeypatch) -> None:
+    """A library that cannot be loaded raises a typed error, not a bare OSError."""
+    monkeypatch.setattr(_openssl, "_libssl", None)
+    monkeypatch.setattr(_openssl, "_find_lib", lambda name: "libnonexistent-ssl.so.3")
+    with pytest.raises(_openssl.OpenSSLUnavailable, match="cannot load"):
+        _openssl.load_libssl()
+    with pytest.raises(_openssl.OpenSSLUnavailable):
+        DTLSPSKServer(
+            host="127.0.0.1", port=0, psk_callback=psk_callback, frame_callback=lambda f: None
+        )
+
+
+def test_libssl_missing_a_function_raises_openssl_unavailable(monkeypatch) -> None:
+    """A libssl that lacks a declared function (e.g. LibreSSL) is rejected at load."""
+    monkeypatch.setattr(_openssl, "_libssl", None)
+    monkeypatch.setattr(
+        _openssl, "DECLARED_FUNCTIONS", (*_openssl.DECLARED_FUNCTIONS, "SSL_set_mtu")
+    )
+    with pytest.raises(_openssl.OpenSSLUnavailable, match="lacks SSL_set_mtu"):
+        _openssl.load_libssl()

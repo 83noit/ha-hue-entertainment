@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes.util
 import re
 import sys
+from typing import Any
 
 import cffi
 
@@ -96,11 +97,41 @@ def _find_lib(name: str) -> str:
     return f"lib{name}.so.3"
 
 
-# One handle only: libcrypto's ERR_* functions resolve through libssl's handle
-# (a handle lookup searches its dependencies), so they always come from the
-# libcrypto that libssl itself uses. A separate libcrypto dlopen could load a
-# second copy with its own error queue.
-libssl = ffi.dlopen(_find_lib("ssl"))
+class OpenSSLUnavailable(RuntimeError):
+    """libssl (OpenSSL 3) is missing or lacks a function this module declares."""
+
+
+_libssl: Any = None
+
+
+def load_libssl() -> Any:
+    """Return the libssl handle, loading it on first use.
+
+    Loading at import time would turn a missing library into an import error
+    for the whole integration; deferring it lets setup report it cleanly.
+    Every declared function is resolved up front, so a libssl without one
+    (LibreSSL, OpenSSL 1.1) fails here rather than mid-handshake.
+
+    One handle only: libcrypto's ERR_* functions resolve through libssl's
+    handle (a handle lookup searches its dependencies), so they always come
+    from the libcrypto that libssl itself uses. A separate libcrypto dlopen
+    could load a second copy with its own error queue.
+
+    Raises OpenSSLUnavailable. Blocking (dlopen): call from an executor.
+    """
+    global _libssl
+    if _libssl is None:
+        name = _find_lib("ssl")
+        try:
+            lib = ffi.dlopen(name)
+        except OSError as err:
+            raise OpenSSLUnavailable(f"cannot load {name}: {err}") from err
+        missing = [func for func in DECLARED_FUNCTIONS if not hasattr(lib, func)]
+        if missing:
+            raise OpenSSLUnavailable(f"{name} lacks {', '.join(missing)}")
+        _libssl = lib
+    return _libssl
+
 
 # Macro constants not available as runtime symbols in ABI mode
 BIO_NOCLOSE = 0x00
@@ -114,6 +145,7 @@ SSL_ERROR_ZERO_RETURN = 6
 
 def get_error_string() -> str:
     """Get the most recent OpenSSL error as a string."""
+    libssl = load_libssl()
     err = libssl.ERR_get_error()
     if err == 0:
         return "no error"

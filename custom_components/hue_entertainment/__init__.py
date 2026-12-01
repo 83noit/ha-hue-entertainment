@@ -16,7 +16,11 @@ from homeassistant.components.zeroconf import async_get_async_instance
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import CoreState, Event, HomeAssistant, ServiceCall, callback
-from homeassistant.exceptions import ConfigEntryNotReady, ServiceValidationError
+from homeassistant.exceptions import (
+    ConfigEntryError,
+    ConfigEntryNotReady,
+    ServiceValidationError,
+)
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.network import get_url
@@ -43,7 +47,7 @@ from .const import (
     SIGNAL_ENTERTAINMENT_CHANGED,
 )
 from .discovery import HueBridgeDiscovery
-from .dtls_psk import DTLSPSKServer
+from .dtls_psk import DTLSPSKServer, OpenSSLUnavailable, load_libssl
 from .entertainment import EntertainmentEngine, FrameMailbox, LightMapping
 from .ha_http import async_get_http_host, resolve_use_ha_http
 from .hue_api import HueAPIServer
@@ -150,6 +154,17 @@ type HueEntertainmentConfigEntry = ConfigEntry[HueEntertainmentData]
 
 async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEntry) -> bool:
     """Set up Hue Entertainment Bridge from a config entry."""
+    # Entertainment streaming needs OpenSSL 3's libssl. Fail permanently (no
+    # retry: a missing library won't appear) with a readable reason.
+    try:
+        await hass.async_add_executor_job(load_libssl)
+    except OpenSSLUnavailable as err:
+        raise ConfigEntryError(
+            translation_domain=DOMAIN,
+            translation_key="openssl_unavailable",
+            translation_placeholders={"error": str(err)},
+        ) from err
+
     light_entities: list[str] = entry.options.get(CONF_LIGHTS, entry.data.get(CONF_LIGHTS, []))
 
     bridge_id: str = entry.data[CONF_BRIDGE_ID]

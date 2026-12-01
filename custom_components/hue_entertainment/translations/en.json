@@ -123,6 +123,9 @@
   "exceptions": {
     "no_bridge_loaded": {
       "message": "No Hue Entertainment Bridge is loaded."
+    },
+    "openssl_unavailable": {
+      "message": "Entertainment streaming needs OpenSSL 3 (libssl), which could not be loaded: {error}"
     }
   }
 }
