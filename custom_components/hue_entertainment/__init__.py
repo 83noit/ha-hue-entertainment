@@ -8,6 +8,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlparse
 
 import voluptuous as vol
@@ -35,13 +36,20 @@ from .const import (
     CONF_BRIDGE_ID,
     CONF_ENTERTAINMENT_PORT,
     CONF_HTTP_MODE,
+    CONF_INPUT,
     CONF_LIGHTS,
+    CONF_TV_HOST,
+    CONF_TV_PASSWORD,
+    CONF_TV_POSITIONS,
+    CONF_TV_USERNAME,
     DEFAULT_API_PORT,
     DEFAULT_ENTERTAINMENT_PORT,
     DEFAULT_HTTP_MODE,
     DOMAIN,
     FRAME_TIMEOUT,
     FRAME_WATCHDOG_INTERVAL,
+    INPUT_HUESTREAM,
+    INPUT_JOINTSPACE,
     MAX_SETTLE_SECONDS,
     MAX_YIELD_SECONDS,
     SIGNAL_ENTERTAINMENT_CHANGED,
@@ -51,6 +59,7 @@ from .dtls_psk import DTLSPSKServer, OpenSSLUnavailable, load_libssl
 from .entertainment import EntertainmentEngine, FrameMailbox, LightMapping
 from .ha_http import async_get_http_host, resolve_use_ha_http
 from .hue_api import HueAPIServer
+from .jointspace import JointSpaceClient, JointSpacePoller
 from .user_store import UserStore
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
@@ -125,6 +134,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             # engine.async_release()'s own guaranteed local suppression —
             # see docs/pause-release.md.
             entry.runtime_data.api_server.clear_entertainment()
+            # A polled TV can't be told: the poller holds back instead
+            if (poller := entry.runtime_data.poller) is not None:
+                poller.release()
             await entry.runtime_data.engine.async_release(
                 call.data[ATTR_SECONDS], call.data[ATTR_SETTLE_SECONDS]
             )
@@ -147,9 +159,26 @@ class HueEntertainmentData:
     user_store: UserStore
     mailbox: FrameMailbox
     cancel_watchdog: Callable[[], None]
+    poller: JointSpacePoller | None = None
+    poller_task: asyncio.Task | None = None
+
+    async def async_stop_poller(self) -> None:
+        task, self.poller_task = self.poller_task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 type HueEntertainmentConfigEntry = ConfigEntry[HueEntertainmentData]
+
+
+def entry_input(entry: ConfigEntry) -> str:
+    """Which input feeds this entry's lights (entries from before the choice: HueStream)."""
+    return str(entry.data.get(CONF_INPUT, INPUT_HUESTREAM))
+
+
+def _option(entry: ConfigEntry, key: str) -> Any:
+    return entry.options.get(key, entry.data.get(key))
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEntry) -> bool:
@@ -372,6 +401,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         cancel_watchdog=_cancel_watchdog,
     )
 
+    if entry_input(entry) == INPUT_JOINTSPACE:
+        # Experimental: Ambilight colours polled from the TV. The poller runs
+        # sessions through the same start/stop paths as the Hue API.
+        entry.runtime_data.poller = JointSpacePoller(
+            JointSpaceClient(
+                _option(entry, CONF_TV_HOST),
+                _option(entry, CONF_TV_USERNAME),
+                _option(entry, CONF_TV_PASSWORD),
+            ),
+            light_entities,
+            _option(entry, CONF_TV_POSITIONS) or {},
+            handle_channels=engine.handle_channels,
+            start_session=lambda: _on_entertainment_start(INPUT_JOINTSPACE),
+            stop_session=_on_entertainment_stop,
+            is_active=lambda: engine.is_active,
+            is_suppressed=lambda: engine.status in ("paused", "releasing"),
+        )
+
+    def _start_poller() -> None:
+        data = entry.runtime_data
+        if data.poller is not None:
+            data.poller_task = entry.async_create_background_task(
+                hass, data.poller.run(), name=f"{DOMAIN}_jointspace_poller"
+            )
+
     async def _async_start(_event: Event | None = None) -> None:
         """Start servers once HA is fully running."""
         try:
@@ -403,10 +457,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             len(light_entities),
             len(user_store.users),
         )
+        _start_poller()
 
     async def _async_stop(event: Event) -> None:
         """Clean up on HA shutdown."""
         _cancel_watchdog()
+        await entry.runtime_data.async_stop_poller()
         # Stop the servers first: HA's shutdown budget is short, and if the
         # light restore (transition) gets cut off the DTLS thread must not
         # outlive the event loop.
@@ -468,6 +524,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HueEntertainmentConfigE
     data.cancel_watchdog()
     # Same order as HA shutdown: stop the inputs first so no frame re-dirties a
     # slot while the lights are being restored.
+    await data.async_stop_poller()
     await data.dtls_server.async_stop()
     await data.api_server.async_stop()
     await data.discovery.async_stop()

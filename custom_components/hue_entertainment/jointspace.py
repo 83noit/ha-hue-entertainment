@@ -38,7 +38,8 @@ reference for API version 6 in the pylips project
 The first part of this module is pure (no I/O, no Home Assistant): topology,
 geometry, per-light colours; it loads without the library. The client below it
 talks to the TV through ``ha-philipsjs``, the library Home Assistant's own
-Philips TV integration uses.
+Philips TV integration uses. The poller at the end turns samples into
+entertainment sessions.
 """
 
 from __future__ import annotations
@@ -46,9 +47,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .const import COLOR_SPACE_RGB, FRAME_TIMEOUT
 from .entertainment import ChannelColor
 
 # Imported here, when the module itself is loaded (off the event loop in Home
@@ -65,6 +69,15 @@ _LOGGER = logging.getLogger(__name__)
 API_VERSION = 6
 REQUEST_TIMEOUT = 3.0  # seconds per request to the TV
 SYSTEM_TIMEOUT = 10.0  # GET system may try both ports
+
+# Polling [5]. Fixed on purpose: the lights take a few commands per second in
+# total, and a TV asked too fast may stop answering altogether.
+POLL_INTERVAL = 0.25  # seconds between polls (4 Hz), one request in flight
+BACKOFF_MIN = 1.0  # seconds to wait after a failed poll, doubling up to...
+BACKOFF_MAX = 30.0
+START_SAMPLES = 2  # consecutive non-black samples that start a session
+BLACK_TIMEOUT = 60.0  # seconds of black that end a session (Ambilight off, standby)
+SILENCE_TIMEOUT = FRAME_TIMEOUT  # seconds without an answer; the engine's watchdog acts on it
 
 SIDES = ("top", "right", "bottom", "left")  # clockwise, from the top-left corner
 MAX_PIXELS_PER_SIDE = 512  # sanity bound on a reported topology
@@ -557,3 +570,295 @@ class JointSpaceClient:
         self._username, self._password = username, password
         await self._drop_tv()
         return username, password
+
+
+# ---------------------------------------------------------------------------
+# Poller
+# ---------------------------------------------------------------------------
+
+
+def _is_zero(pixels: dict[Pixel, RGB]) -> bool:
+    return not any(any(rgb) for rgb in pixels.values())
+
+
+def _describe(pixels: dict[Pixel, RGB]) -> str:
+    return " ".join(
+        f"{side}=[{','.join('%d/%d/%d' % pixels[p] for p in sorted(pixels) if p[0] == side)}]"
+        for side in SIDES
+    )
+
+
+class JointSpacePoller:
+    """Polls the TV's Ambilight colours and drives entertainment sessions with them.
+
+    A session starts on START_SAMPLES non-black samples in a row. While it
+    runs every sample is fed to the engine, black ones too. It ends after
+    BLACK_TIMEOUT of black (ended here) or SILENCE_TIMEOUT without an answer
+    (ended by the engine's frame watchdog, which this input feeds like any
+    other).
+
+    Nobody can tell a polled TV that the lights were released, so ``release``
+    disarms the poller instead: it keeps polling but starts nothing until one
+    of those two end conditions has been seen. Arming is not persisted.
+    """
+
+    def __init__(
+        self,
+        client: JointSpaceClient,
+        entity_ids: list[str],
+        positions: dict[str, Any],
+        *,
+        handle_channels: Callable[[list[ChannelColor], int], None],
+        start_session: Callable[[], Awaitable[None]],
+        stop_session: Callable[[], Awaitable[None]],
+        is_active: Callable[[], bool],
+        is_suppressed: Callable[[], bool],
+    ) -> None:
+        self._client = client
+        self._entity_ids = list(entity_ids)
+        self._positions = [positions.get(entity_id) for entity_id in entity_ids]
+        self._handle_channels = handle_channels
+        self._start_session = start_session
+        self._stop_session = stop_session
+        self._is_active = is_active
+        self._is_suppressed = is_suppressed
+
+        self._topology: Topology | None = None  # None while not connected
+        self._logged_topology: Topology | None = None
+        self._resolved: list[tuple[Pixel, ...]] = []
+        self._deadband = Deadband()
+        self._armed = True
+        self._in_session = False
+        self._was_suppressed = False
+        self._unexpected_logged: str | None = None
+        self._non_black = 0  # consecutive non-black samples
+        self._black_since: float | None = None
+        self._silent_since: float | None = None
+        self._first_sample_logged = False
+        self._zero_checked = False
+
+        self._polls = 0
+        self._failures = 0
+        self._failure_streak = 0
+        self._sessions = 0
+        self._last_error: str | None = None
+        self._last_latency: float | None = None
+
+    @property
+    def armed(self) -> bool:
+        return self._armed
+
+    @property
+    def stats(self) -> dict[str, Any]:
+        """Counters and the resolved layout, for diagnostics."""
+        return {
+            "armed": self._armed,
+            "connected": self._topology is not None and self._failure_streak == 0,
+            "transport": {True: "https", False: "http", None: None}[self._client.secured],
+            "polls": self._polls,
+            "failed_polls": self._failures,
+            "consecutive_failures": self._failure_streak,
+            "last_error": self._last_error,
+            "last_latency_ms": (
+                None if self._last_latency is None else round(self._last_latency * 1000)
+            ),
+            "sessions_started": self._sessions,
+            "topology": None if self._topology is None else self._topology.as_dict(),
+            "light_pixels": {
+                entity_id: [f"{side}:{index}" for side, index in pixels]
+                for entity_id, pixels in zip(self._entity_ids, self._resolved)
+            },
+        }
+
+    def release(self) -> None:
+        """The lights were released: start nothing until the TV goes dark or away."""
+        if self._armed:
+            _LOGGER.info(
+                "TV input disarmed by release; it re-arms after %g s of black or %g s "
+                "without an answer from the TV",
+                BLACK_TIMEOUT,
+                SILENCE_TIMEOUT,
+            )
+        self._armed = False
+        self._non_black = 0
+
+    def _rearm(self, reason: str) -> None:
+        self._armed = True
+        self._non_black = 0
+        _LOGGER.info("TV input armed again (%s)", reason)
+
+    async def run(self) -> None:
+        """Poll until cancelled."""
+        backoff = BACKOFF_MIN
+        task = asyncio.current_task()
+        try:
+            while True:
+                if task is not None and task.cancelling():
+                    # Cancelled, but a callback awaited on the way swallowed
+                    # it. None is known to; this is a guard, because whoever
+                    # cancelled is waiting for this task to end.
+                    raise asyncio.CancelledError
+                started = time.monotonic()
+                try:
+                    if self._topology is None:
+                        await self._connect()
+                        started = time.monotonic()
+                    assert self._topology is not None
+                    pixels = await self._client.measured(self._topology)
+                    self._last_latency = time.monotonic() - started
+                    await self._on_sample(pixels)
+                except Exception as err:  # noqa: BLE001
+                    # Not only TVError: whatever goes wrong, this task must
+                    # keep running, or the lights stop following with nothing
+                    # to show for it. (Cancellation is not an Exception.)
+                    self._on_failure(err)
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2, BACKOFF_MAX)
+                    continue
+                backoff = BACKOFF_MIN
+                await asyncio.sleep(max(0.0, POLL_INTERVAL - (time.monotonic() - started)))
+        finally:
+            await self._client.close()
+
+    async def _connect(self) -> None:
+        """Learn the transport (first time) and the pixel layout (every reconnect)."""
+        if self._client.secured is None:
+            system = await self._client.system()
+            _LOGGER.info(
+                "TV %r answers on %s; API %s; features %s",
+                system.get("name"),
+                "https :1926" if self._client.secured else "http :1925",
+                system.get("api_version"),
+                system.get("featuring", {}).get("systemfeatures"),
+            )
+        topology = await self._client.topology()
+        if topology != self._logged_topology:
+            # Once, and again only if a reconnect finds a different layout
+            self._logged_topology = topology
+            _LOGGER.info("Ambilight topology: %s", topology.as_dict())
+        self._resolved = resolve_lights(topology, self._positions)
+        self._topology = topology
+        self._zero_checked = False
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            for entity_id, position, wanted in zip(
+                self._entity_ids, self._positions, self._resolved
+            ):
+                _LOGGER.debug(
+                    "%s (position %s) follows pixels %s",
+                    entity_id,
+                    position if parse_position(position) is not None else POSITION_AUTO,
+                    ", ".join(f"{side}:{index}" for side, index in wanted),
+                )
+
+    def _on_failure(self, err: Exception) -> None:
+        now = time.monotonic()
+        self._failures += 1
+        self._last_error = f"{type(err).__name__}: {err}"
+        if not isinstance(err, TVError):
+            # Not the TV's doing (the client reports everything as TVError):
+            # a bug here or in what the poller calls. Traceback once per
+            # distinct error; the TV's own state is left as it was.
+            if self._last_error != self._unexpected_logged:
+                self._unexpected_logged = self._last_error
+                _LOGGER.error(
+                    "Unexpected error while polling the TV; polling continues", exc_info=err
+                )
+            return
+        self._failure_streak += 1
+        self._topology = None  # read it again once the TV answers
+        self._non_black = 0
+        if self._silent_since is None:
+            self._silent_since = now
+        if self._failure_streak == 1:
+            if isinstance(err, TVAuthError):
+                _LOGGER.error(
+                    "The TV refused the stored credentials (%s); pair again from the "
+                    "integration's options",
+                    err,
+                )
+            else:
+                _LOGGER.info("TV not answering (%s); retrying quietly", self._last_error)
+        else:
+            _LOGGER.debug("Poll failed %d times in a row: %s", self._failure_streak, err)
+        if not self._armed and now - self._silent_since >= SILENCE_TIMEOUT:
+            self._rearm(f"no answer from the TV for {SILENCE_TIMEOUT:g} s")
+
+    async def _on_sample(self, pixels: dict[Pixel, RGB]) -> None:
+        now = time.monotonic()
+        self._polls += 1
+        if self._failure_streak:
+            _LOGGER.info("TV answering again after %d failed polls", self._failure_streak)
+            self._failure_streak = 0
+        self._silent_since = None
+
+        if not self._first_sample_logged:
+            self._first_sample_logged = True
+            _LOGGER.info("First Ambilight sample (r/g/b per pixel): %s", _describe(pixels))
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            _LOGGER.debug(
+                "Sample in %.0f ms: %s", (self._last_latency or 0) * 1000, _describe(pixels)
+            )
+        if not self._zero_checked and _is_zero(pixels):
+            self._zero_checked = True
+            await self._log_processed()
+
+        black = is_black(pixels)
+        if black:
+            self._non_black = 0
+            if self._black_since is None:
+                self._black_since = now
+        else:
+            self._non_black += 1
+            self._black_since = None
+        black_too_long = black and now - (self._black_since or now) >= BLACK_TIMEOUT
+
+        active = self._is_active()
+        if self._in_session and not active:
+            self._in_session = False
+            _LOGGER.info("Session ended by the bridge (TV silent, or lights released)")
+
+        if not self._armed:
+            if black_too_long:
+                self._rearm(f"Ambilight black for {BLACK_TIMEOUT:g} s")
+            return
+
+        if not active:
+            if self._non_black < START_SAMPLES:
+                return
+            _LOGGER.info("Ambilight colours from the TV: starting a session")
+            self._deadband.reset()
+            await self._start_session()
+            self._in_session = True
+            self._sessions += 1
+        elif black_too_long:
+            _LOGGER.info("Ambilight black for %g s: ending the session", BLACK_TIMEOUT)
+            self._in_session = False
+            await self._stop_session()
+            return
+
+        if self._is_suppressed():
+            self._was_suppressed = True
+        elif self._was_suppressed:
+            # The engine drops what it is fed while paused and forgets what
+            # it had sent: give every light its colour again.
+            self._was_suppressed = False
+            self._deadband.reset()
+
+        self._handle_channels(
+            self._deadband.filter(light_colors(pixels, self._resolved)), COLOR_SPACE_RGB
+        )
+
+    async def _log_processed(self) -> None:
+        """All-zero colours: say whether ``processed`` differs (once per connection)."""
+        try:
+            payload = await self._client.colours("processed")
+            assert self._topology is not None
+            zero = _is_zero(parse_measured(payload, self._topology))
+            processed = "all zero too" if zero else "not all zero"
+        except (TVError, ValueError) as err:
+            processed = f"unavailable ({err})"
+        _LOGGER.info(
+            "ambilight/measured is all zero (Ambilight off, or not reported by this TV); "
+            "ambilight/processed is %s",
+            processed,
+        )

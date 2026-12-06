@@ -10,6 +10,15 @@ CONF_PAIR_NOW = "pair_now"
 CONF_BIND_IP = "bind_ip"
 CONF_HTTP_MODE = "http_mode"
 
+# Where the colours come from. Absent means the emulated bridge (HueStream).
+CONF_INPUT = "input"
+INPUT_HUESTREAM = "huestream"  # a TV or app streams to the emulated bridge
+INPUT_JOINTSPACE = "jointspace"  # experimental: poll a Philips TV's Ambilight colours
+CONF_TV_HOST = "tv_host"
+CONF_TV_USERNAME = "tv_username"  # Digest credentials from PIN pairing
+CONF_TV_PASSWORD = "tv_password"
+CONF_TV_POSITIONS = "tv_positions"  # {light entity id: "auto" or degrees}
+
 # Where the Hue REST API is served from
 HTTP_MODE_AUTO = "auto"  # HA's own server if it listens on :80 without TLS, else standalone
 HTTP_MODE_STANDALONE = "standalone"  # own aiohttp server on DEFAULT_API_PORT
