@@ -54,7 +54,11 @@
         "title": "Sélectionner les lumières",
         "description": "Choisissez les lumières à inclure dans la zone de divertissement.",
         "data": {
-          "lights": "Lumières"
+          "lights": "Lumières",
+          "input": "Source des couleurs"
+        },
+        "data_description": {
+          "input": "Comment les couleurs arrivent dans Home Assistant. Ne choisissez JointSpace que pour un téléviseur Philips dépourvu du menu Ambilight+hue ; cette option est expérimentale et n'a pas été testée sur un vrai téléviseur."
         }
       },
       "pre_pairing": {
@@ -68,6 +72,30 @@
       "not_paired": {
         "title": "Délai de connexion dépassé",
         "description": "Votre téléviseur ne s'est pas connecté dans le temps imparti. Le pont va démarrer sans téléviseur connecté — vous pourrez relancer la connexion plus tard depuis le menu de configuration de l'intégration."
+      },
+      "tv": {
+        "title": "Téléviseur Philips",
+        "description": "Expérimental. Home Assistant demandera au téléviseur ses couleurs Ambilight plusieurs fois par seconde, via son API JointSpace. Le téléviseur doit être allumé. S'il demande une connexion par code, il affichera un code PIN à l'étape suivante.",
+        "data": {
+          "tv_host": "Adresse du téléviseur"
+        },
+        "data_description": {
+          "tv_host": "Adresse IP ou nom d'hôte du téléviseur sur votre réseau."
+        }
+      },
+      "tv_pin": {
+        "title": "Saisissez le code PIN",
+        "description": "Le téléviseur affiche un code PIN. Saisissez-le ici avant qu'il ne disparaisse. S'il est refusé ou a expiré, le téléviseur en affiche un nouveau.",
+        "data": {
+          "pin": "Code PIN"
+        }
+      },
+      "tv_position": {
+        "title": "Position de la lumière",
+        "description": "Lumière {number} sur {count}. Dans quelle direction se trouve **{light}**, vue depuis le centre de l'écran ? La lumière suit les couleurs Ambilight de cette partie du bord de l'écran. Les lumières laissées sur Automatique se partagent le bord supérieur, de gauche à droite dans l'ordre de votre sélection.",
+        "data": {
+          "position": "Direction"
+        }
       }
     },
     "progress": {
@@ -76,6 +104,12 @@
     "abort": {
       "already_configured": "Le pont de divertissement Hue (Hue Entertainment Bridge) est déjà configuré.",
       "port_in_use": "Le port 80 est déjà utilisé sur l'hôte Home Assistant, le pont ne peut pas démarrer. Voir le README pour les options de conflit de port, puis réessayer."
+    },
+    "error": {
+      "cannot_connect": "Le téléviseur n'a pas répondu. Vérifiez l'adresse et que le téléviseur est allumé.",
+      "invalid_auth": "Le téléviseur a refusé le code PIN ou la connexion enregistrée. Réessayez avec le code affiché à l'écran.",
+      "timeout": "Le téléviseur a mis trop de temps à répondre. Réessayez.",
+      "invalid_topology": "Le téléviseur n'a signalé aucune lumière Ambilight. Cette source nécessite un téléviseur Philips Ambilight."
     }
   },
   "options": {
@@ -102,13 +136,44 @@
       "not_paired": {
         "title": "Délai de connexion dépassé",
         "description": "Votre téléviseur ne s'est pas connecté dans le temps imparti. Vous pouvez réessayer depuis le menu de configuration."
+      },
+      "tv": {
+        "title": "Hue Entertainment Bridge",
+        "description": "Lumières et téléviseur Philips pour la source JointSpace expérimentale. Le téléviseur doit être allumé : les réglages sont vérifiés auprès de lui.",
+        "data": {
+          "lights": "Lumières",
+          "tv_host": "Adresse du téléviseur",
+          "tv_pair_again": "Connecter de nouveau le téléviseur"
+        },
+        "data_description": {
+          "tv_host": "Adresse IP ou nom d'hôte du téléviseur sur votre réseau.",
+          "tv_pair_again": "Demande un nouveau code PIN au téléviseur, par exemple après sa réinitialisation ou s'il refuse la connexion enregistrée."
+        }
+      },
+      "tv_pin": {
+        "title": "Saisissez le code PIN",
+        "description": "Le téléviseur affiche un code PIN. Saisissez-le ici avant qu'il ne disparaisse. S'il est refusé ou a expiré, le téléviseur en affiche un nouveau.",
+        "data": {
+          "pin": "Code PIN"
+        }
+      },
+      "tv_position": {
+        "title": "Position de la lumière",
+        "description": "Lumière {number} sur {count}. Dans quelle direction se trouve **{light}**, vue depuis le centre de l'écran ? La lumière suit les couleurs Ambilight de cette partie du bord de l'écran. Les lumières laissées sur Automatique se partagent le bord supérieur, de gauche à droite dans l'ordre de votre sélection.",
+        "data": {
+          "position": "Direction"
+        }
       }
     },
     "progress": {
       "waiting_for_tv": "En attente de la connexion de votre téléviseur…"
     },
     "error": {
-      "invalid_ip": "Adresse IPv4 invalide"
+      "invalid_ip": "Adresse IPv4 invalide",
+      "cannot_connect": "Le téléviseur n'a pas répondu. Vérifiez l'adresse et que le téléviseur est allumé.",
+      "invalid_auth": "Le téléviseur a refusé le code PIN ou la connexion enregistrée. Réessayez avec le code affiché à l'écran.",
+      "timeout": "Le téléviseur a mis trop de temps à répondre. Réessayez.",
+      "invalid_topology": "Le téléviseur n'a signalé aucune lumière Ambilight. Cette source nécessite un téléviseur Philips Ambilight."
     }
   },
   "selector": {
@@ -117,6 +182,25 @@
         "auto": "Automatique (recommandé)",
         "standalone": "Serveur autonome sur le port 80",
         "homeassistant": "Serveur web de Home Assistant"
+      }
+    },
+    "input": {
+      "options": {
+        "huestream": "Téléviseur ou application avec Ambilight+hue (pont Hue émulé)",
+        "jointspace": "Téléviseur Philips sans Ambilight+hue (JointSpace, expérimental)"
+      }
+    },
+    "tv_position": {
+      "options": {
+        "auto": "Automatique",
+        "0": "Au-dessus",
+        "45": "Coin supérieur droit",
+        "90": "À droite",
+        "135": "Coin inférieur droit",
+        "180": "En dessous",
+        "225": "Coin inférieur gauche",
+        "270": "À gauche",
+        "315": "Coin supérieur gauche"
       }
     }
   },

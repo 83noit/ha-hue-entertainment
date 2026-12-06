@@ -25,6 +25,7 @@ from .const import (
     CONF_BIND_IP,
     CONF_BRIDGE_ID,
     CONF_HTTP_MODE,
+    CONF_INPUT,
     CONF_LIGHTS,
     CONF_PAIR_NOW,
     DEFAULT_API_PORT,
@@ -33,11 +34,14 @@ from .const import (
     HTTP_MODE_AUTO,
     HTTP_MODE_HOMEASSISTANT,
     HTTP_MODE_STANDALONE,
+    INPUT_HUESTREAM,
+    INPUT_JOINTSPACE,
     LINK_BUTTON_TIMEOUT,
 )
 from .discovery import HueBridgeDiscovery
 from .ha_http import async_get_http_host, resolve_use_ha_http
 from .hue_api import HueAPIServer
+from .tv_flow import TVFlowMixin
 from .user_store import UserStore
 
 PAIRING_TIMEOUT = LINK_BUTTON_TIMEOUT
@@ -86,7 +90,7 @@ def mac_from_bridge_id(bridge_id: str) -> str:
     return ":".join(hex12[i : i + 2] for i in range(0, 12, 2))
 
 
-class HueEntertainmentConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
+class HueEntertainmentConfigFlow(TVFlowMixin, config_entries.ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
     """Handle a config flow for Hue Entertainment Bridge."""
 
     VERSION = 1
@@ -126,6 +130,9 @@ class HueEntertainmentConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # t
             self._abort_if_unique_id_configured()
             self._lights = user_input[CONF_LIGHTS]
             self._bridge_id = new_bridge_id()
+            if user_input.get(CONF_INPUT) == INPUT_JOINTSPACE:
+                self._tv_lights = self._lights
+                return await self.async_step_tv()
             return await self.async_step_pre_pairing()
 
         return self.async_show_form(
@@ -135,8 +142,22 @@ class HueEntertainmentConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # t
                     vol.Required(CONF_LIGHTS): EntitySelector(
                         EntitySelectorConfig(domain="light", multiple=True)
                     ),
+                    vol.Optional(CONF_INPUT, default=INPUT_HUESTREAM): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[INPUT_HUESTREAM, INPUT_JOINTSPACE],
+                            translation_key=CONF_INPUT,
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    ),
                 }
             ),
+        )
+
+    def _tv_finish(self, settings):
+        """JointSpace input configured: the entry needs no bridge pairing."""
+        return self.async_create_entry(
+            title="Hue Entertainment Bridge",
+            data={CONF_INPUT: INPUT_JOINTSPACE, CONF_BRIDGE_ID: self._bridge_id, **settings},
         )
 
     async def async_step_pre_pairing(self, user_input=None):
@@ -228,7 +249,7 @@ class HueEntertainmentConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):  # t
         )
 
 
-class OptionsFlowHandler(config_entries.OptionsFlow):
+class OptionsFlowHandler(TVFlowMixin, config_entries.OptionsFlow):
     """Handle options for Hue Entertainment Bridge."""
 
     def __init__(self) -> None:
@@ -241,6 +262,9 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input=None):
         """Show lights selection and optional re-pair toggle."""
+        if self.config_entry.data.get(CONF_INPUT) == INPUT_JOINTSPACE:
+            self._tv_edit_lights = True
+            return await self.async_step_tv()
         errors: dict[str, str] = {}
         if user_input is not None:
             self._lights = user_input[CONF_LIGHTS]
@@ -293,6 +317,12 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             ),
             errors=errors,
         )
+
+    def _tv_current(self):
+        return {**self.config_entry.data, **self.config_entry.options}
+
+    def _tv_finish(self, settings):
+        return self.async_create_entry(title="", data=settings)
 
     def _options(self) -> dict:
         return {

@@ -292,6 +292,297 @@ async def test_entry_serves_nothing_and_needs_no_libssl(hass: HomeAssistant, tv)
     assert entry.state is ConfigEntryState.NOT_LOADED
 
 
+# ---------------------------------------------------------------------------
+# Config flow, options flow, diagnostics
+# ---------------------------------------------------------------------------
+
+from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
+
+from custom_components.hue_entertainment.const import INPUT_HUESTREAM  # noqa: E402
+
+
+@pytest.fixture
+def unpaired_tv(tv):
+    tv.username = tv.password = None
+    return tv
+
+
+async def _start_tv_flow(hass: HomeAssistant):
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "user"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_LIGHTS: LIGHTS, CONF_INPUT: INPUT_JOINTSPACE}
+    )
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "tv"
+    return result
+
+
+async def _configure(hass: HomeAssistant, result, data):
+    return await hass.config_entries.flow.async_configure(result["flow_id"], data)
+
+
+async def test_config_flow_pairs_by_pin_and_creates_a_jointspace_entry(
+    hass: HomeAssistant, unpaired_tv
+) -> None:
+    tv = unpaired_tv
+    async_mock_service(hass, "light", "turn_on")
+    hass.states.async_set("light.a", "off", {"friendly_name": "Sofa lamp"})
+    result = await _start_tv_flow(hass)
+    with patch(
+        "custom_components.hue_entertainment.config_flow.HueAPIServer.async_start",
+        side_effect=AssertionError("no pairing window for a JointSpace entry"),
+    ):
+        result = await _configure(hass, result, {CONF_TV_HOST: " 127.0.0.1 "})
+        assert result["type"] is FlowResultType.FORM and result["step_id"] == "tv_pin"
+        assert tv.count("pair/request") == 1
+
+        result = await _configure(hass, result, {"pin": fake_tv.PIN})
+        assert result["type"] is FlowResultType.FORM and result["step_id"] == "tv_position"
+        assert result["description_placeholders"] == {
+            "light": "Sofa lamp",
+            "number": "1",
+            "count": "2",
+        }
+        result = await _configure(hass, result, {"position": "270"})
+        assert result["step_id"] == "tv_position"
+        assert result["description_placeholders"]["light"] == "light.b"
+        result = await _configure(hass, result, {"position": "auto"})
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    data = result["data"]
+    assert data[CONF_INPUT] == INPUT_JOINTSPACE
+    assert data[CONF_LIGHTS] == LIGHTS
+    assert data[CONF_TV_HOST] == "127.0.0.1"
+    assert (data[CONF_TV_USERNAME], data[CONF_TV_PASSWORD]) == (tv.username, tv.password)
+    assert data[CONF_TV_POSITIONS] == {"light.a": "270", "light.b": "auto"}
+    assert len(data[CONF_BRIDGE_ID]) == 16
+    assert "initial_users" not in data
+
+    await hass.async_block_till_done()
+    entry = hass.config_entries.async_entries(DOMAIN)[0]
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data.dtls_server is None
+    await until(lambda: entry.runtime_data.poller.stats["light_pixels"])
+    assert entry.runtime_data.poller.stats["light_pixels"]["light.a"] == ["left:1", "left:2"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_config_flow_wrong_pin_asks_the_tv_for_a_new_one(
+    hass: HomeAssistant, unpaired_tv
+) -> None:
+    result = await _start_tv_flow(hass)
+    result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
+    result = await _configure(hass, result, {"pin": "0000"})
+    assert result["step_id"] == "tv_pin"
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert unpaired_tv.count("pair/request") == 2
+    result = await _configure(hass, result, {"pin": fake_tv.PIN})
+    assert result["step_id"] == "tv_position"
+
+
+async def test_config_flow_tv_without_pairing_skips_the_pin(hass: HomeAssistant, tv) -> None:
+    tv.pairing = False
+    result = await _start_tv_flow(hass)
+    result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
+    assert result["step_id"] == "tv_position"
+    assert tv.count("pair/request") == 0
+
+
+async def test_config_flow_cannot_connect(hass: HomeAssistant, tv, monkeypatch) -> None:
+    port = haphilipsjs.HTTP_PORT
+    monkeypatch.setattr(haphilipsjs, "HTTP_PORT", fake_tv.closed_port())
+    result = await _start_tv_flow(hass)
+    result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
+    assert result["step_id"] == "tv"
+    assert result["errors"] == {"base": "cannot_connect"}
+    # the form can be submitted again once the TV is on
+    monkeypatch.setattr(haphilipsjs, "HTTP_PORT", port)
+    tv.pairing = False
+    result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
+    assert result["step_id"] == "tv_position"
+
+
+async def test_config_flow_timeout(hass: HomeAssistant, tv, monkeypatch) -> None:
+    tv.pairing = False
+    monkeypatch.setattr(js, "REQUEST_TIMEOUT", 0.05)
+    tv.delay["ambilight/topology"] = 0.5
+    result = await _start_tv_flow(hass)
+    result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
+    assert result["step_id"] == "tv"
+    assert result["errors"] == {"base": "timeout"}
+
+
+@pytest.mark.parametrize(
+    "topology", [{"left": 0, "top": 0, "right": 0, "bottom": 0}, "Context Service not started"]
+)
+async def test_config_flow_invalid_topology(hass: HomeAssistant, tv, topology) -> None:
+    tv.pairing = False
+    tv.topology = topology
+    result = await _start_tv_flow(hass)
+    result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
+    assert result["step_id"] == "tv"
+    assert result["errors"] == {"base": "invalid_topology"}
+
+
+async def test_config_flow_topology_failure_after_pairing_does_not_pair_twice(
+    hass: HomeAssistant, unpaired_tv
+) -> None:
+    tv = unpaired_tv
+    tv.status["ambilight/topology"] = 503
+    result = await _start_tv_flow(hass)
+    result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
+    result = await _configure(hass, result, {"pin": fake_tv.PIN})
+    assert result["step_id"] == "tv"
+    assert result["errors"] == {"base": "invalid_topology"}
+    tv.status.clear()
+    result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
+    assert result["step_id"] == "tv_position"
+    assert tv.count("pair/request") == 1
+
+
+async def test_bridge_input_stays_the_default_of_the_first_step(hass: HomeAssistant) -> None:
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_LIGHTS: LIGHTS}
+    )
+    assert result["step_id"] == "pre_pairing"
+    hass.config_entries.flow.async_abort(result["flow_id"])
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_LIGHTS: LIGHTS, CONF_INPUT: INPUT_HUESTREAM}
+    )
+    assert result["step_id"] == "pre_pairing"
+
+
+async def test_bridge_entry_has_no_poller_and_keeps_its_options_form(hass: HomeAssistant) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=DOMAIN,
+        data={
+            CONF_BRIDGE_ID: BRIDGE_ID,
+            CONF_LIGHTS: LIGHTS,
+            "api_port": 0,
+            "entertainment_port": 0,
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.poller is None
+    assert entry.runtime_data.dtls_server is not None
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["step_id"] == "init"
+    assert CONF_TV_HOST not in result["data_schema"].schema
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_options_flow_edits_lights_and_positions_without_pairing_again(
+    hass: HomeAssistant, tv
+) -> None:
+    async_mock_service(hass, "light", "turn_on")
+    entry = await setup(hass, tv_entry(tv))
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "tv"
+    schema = {str(key): key.default() for key in result["data_schema"].schema}
+    assert schema == {CONF_LIGHTS: LIGHTS, CONF_TV_HOST: "127.0.0.1", "tv_pair_again": False}
+
+    lights = ["light.b", "light.c"]
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_LIGHTS: lights, CONF_TV_HOST: "127.0.0.1"}
+    )
+    assert result["step_id"] == "tv_position"
+    assert tv.count("pair/request") == 0
+    # light.b keeps its stored position as the default; light.c is new
+    assert [k.default() for k in result["data_schema"].schema] == ["auto"]
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"position": "90"}
+    )
+    assert [k.default() for k in result["data_schema"].schema] == ["auto"]
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"position": "45"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert dict(entry.options) == {
+        CONF_LIGHTS: lights,
+        CONF_TV_HOST: "127.0.0.1",
+        CONF_TV_USERNAME: tv.username,
+        CONF_TV_PASSWORD: tv.password,
+        CONF_TV_POSITIONS: {"light.b": "90", "light.c": "45"},
+    }
+    assert entry.state is ConfigEntryState.LOADED  # reloaded with the new settings
+    assert entry.runtime_data.engine.stats["lights"] == lights
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_options_flow_can_pair_again(hass: HomeAssistant, tv) -> None:
+    async_mock_service(hass, "light", "turn_on")
+    entry = await setup(hass, tv_entry(tv, **{CONF_TV_POSITIONS: {"light.a": "172.5"}}))
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_LIGHTS: LIGHTS, CONF_TV_HOST: "127.0.0.1", "tv_pair_again": True},
+    )
+    assert result["step_id"] == "tv_pin"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"pin": fake_tv.PIN}
+    )
+    assert result["step_id"] == "tv_position"
+    # an angle that is not one of the eight directions survives being shown
+    (key,) = result["data_schema"].schema
+    assert key.default() == "172.5"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"position": "172.5"}
+    )
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"position": "auto"}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.options[CONF_TV_USERNAME] == tv.username != "device"
+    assert entry.options[CONF_TV_POSITIONS] == {"light.a": "172.5", "light.b": "auto"}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_options_flow_refused_credentials(hass: HomeAssistant, tv) -> None:
+    async_mock_service(hass, "light", "turn_on")
+    entry = await setup(hass, tv_entry(tv))
+    tv.password = "changed-by-a-factory-reset"
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_LIGHTS: LIGHTS, CONF_TV_HOST: "127.0.0.1"}
+    )
+    assert result["step_id"] == "tv"
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_diagnostics_redact_tv_credentials_and_show_the_layout(
+    hass: HomeAssistant, tv
+) -> None:
+    from custom_components.hue_entertainment.diagnostics import (  # noqa: PLC0415
+        async_get_config_entry_diagnostics,
+    )
+
+    async_mock_service(hass, "light", "turn_on")
+    entry = await setup(hass, tv_entry(tv))
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_TV_USERNAME: tv.username, CONF_TV_PASSWORD: tv.password}
+    )
+    await hass.async_block_till_done()
+    await until(lambda: entry.runtime_data.poller.stats["polls"])
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    assert diag["entry"]["data"][CONF_TV_USERNAME] == "**REDACTED**"
+    assert diag["entry"]["data"][CONF_TV_PASSWORD] == "**REDACTED**"
+    assert diag["entry"]["options"][CONF_TV_PASSWORD] == "**REDACTED**"
+    assert tv.password not in str(diag)
+    assert diag["entry"]["data"][CONF_TV_HOST] == "127.0.0.1"
+    assert diag["jointspace"]["topology"]["top"] == 6
+    assert diag["jointspace"]["light_pixels"]["light.a"] == ["left:1", "left:2"]
+    assert diag["jointspace"]["polls"] >= 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_unload_while_a_session_is_ending_does_not_hang(hass: HomeAssistant, tv) -> None:
     """Unload arriving while the black timeout is ending the session.
 
@@ -315,3 +606,79 @@ async def test_unload_while_a_session_is_ending_does_not_hang(hass: HomeAssistan
             assert entry.state is ConfigEntryState.NOT_LOADED
             await hass.config_entries.async_remove(entry.entry_id)
             await hass.async_block_till_done()
+
+
+async def test_config_flow_malformed_address_is_a_form_error(hass: HomeAssistant, tv) -> None:
+    result = await _start_tv_flow(hass)
+    result = await _configure(hass, result, {CONF_TV_HOST: "[::1"})
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "tv"
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+@pytest.mark.parametrize(
+    "system",
+    [
+        {"name": "Odd TV", "featuring": None},
+        {"name": "Odd TV", "featuring": {"systemfeatures": None}},
+    ],
+)
+async def test_config_flow_system_without_features(hass: HomeAssistant, tv, system) -> None:
+    tv.pairing = False
+    tv.system = system
+    result = await _start_tv_flow(hass)
+    result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "tv_position"
+
+
+async def test_config_flow_undecodable_system_is_a_form_error(hass: HomeAssistant, tv) -> None:
+    tv.system = {"name": "Odd TV", "serialnumber_encrypted": "not base64 at all"}
+    result = await _start_tv_flow(hass)
+    result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
+    assert result["type"] is FlowResultType.FORM and result["step_id"] == "tv"
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_options_flow_mistyped_address_keeps_the_stored_pairing(
+    hass: HomeAssistant, tv
+) -> None:
+    async_mock_service(hass, "light", "turn_on")
+    entry = await setup(hass, tv_entry(tv))
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_LIGHTS: LIGHTS, CONF_TV_HOST: "[::1"}
+    )
+    assert result["step_id"] == "tv"
+    assert result["errors"] == {"base": "cannot_connect"}
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_LIGHTS: LIGHTS, CONF_TV_HOST: "127.0.0.1"}
+    )
+    assert result["step_id"] == "tv_position"  # no PIN step
+    assert tv.count("pair/request") == 0
+    for _ in LIGHTS:
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"position": "auto"}
+        )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.options[CONF_TV_USERNAME] == tv.username == "device"
+    assert entry.options[CONF_TV_PASSWORD] == tv.password
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_config_flow_pairing_survives_a_mistyped_address_afterwards(
+    hass: HomeAssistant, unpaired_tv
+) -> None:
+    """Paired, then the layout read fails, then a typo, then the right address: one pairing."""
+    tv = unpaired_tv
+    tv.status["ambilight/topology"] = 503
+    result = await _start_tv_flow(hass)
+    result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
+    result = await _configure(hass, result, {"pin": fake_tv.PIN})
+    assert result["step_id"] == "tv" and result["errors"] == {"base": "invalid_topology"}
+    tv.status.clear()
+    result = await _configure(hass, result, {CONF_TV_HOST: "[::1"})
+    assert result["errors"] == {"base": "cannot_connect"}
+    result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
+    assert result["step_id"] == "tv_position"
+    assert tv.count("pair/request") == 1

@@ -54,7 +54,11 @@
         "title": "Select lights",
         "description": "Choose which lights will be included in the entertainment area.",
         "data": {
-          "lights": "Lights"
+          "lights": "Lights",
+          "input": "Colour source"
+        },
+        "data_description": {
+          "input": "How the colours reach Home Assistant. Choose the JointSpace option only for a Philips TV that has no Ambilight+hue menu; it is experimental and has not been tested on a real TV."
         }
       },
       "pre_pairing": {
@@ -68,6 +72,30 @@
       "not_paired": {
         "title": "Pairing timed out",
         "description": "Your TV did not pair within 60 seconds. The bridge will start without a paired TV — you can pair later from the integration's Configure menu."
+      },
+      "tv": {
+        "title": "Philips TV",
+        "description": "Experimental. Home Assistant will ask the TV for its Ambilight colours a few times per second over the TV's JointSpace API. The TV must be on. If it asks for pairing, it will show a PIN in the next step.",
+        "data": {
+          "tv_host": "TV address"
+        },
+        "data_description": {
+          "tv_host": "IP address or host name of the TV on your network."
+        }
+      },
+      "tv_pin": {
+        "title": "Enter the PIN",
+        "description": "The TV is showing a PIN. Enter it here before it disappears. If it is refused or has expired, the TV shows a new one.",
+        "data": {
+          "pin": "PIN"
+        }
+      },
+      "tv_position": {
+        "title": "Light position",
+        "description": "Light {number} of {count}. In which direction is **{light}**, seen from the middle of the screen? The light follows the Ambilight colours on that part of the screen's edge. Lights left on Automatic share the top edge, from left to right in the order you selected them.",
+        "data": {
+          "position": "Direction"
+        }
       }
     },
     "progress": {
@@ -76,6 +104,12 @@
     "abort": {
       "already_configured": "Hue Entertainment Bridge is already configured.",
       "port_in_use": "Port 80 is already in use on the Home Assistant host, so the bridge cannot start. See the README for port-conflict options, then try again."
+    },
+    "error": {
+      "cannot_connect": "The TV did not answer. Check the address and that the TV is switched on.",
+      "invalid_auth": "The TV refused the PIN or the stored pairing. Try again with the PIN now on screen.",
+      "timeout": "The TV took too long to answer. Try again.",
+      "invalid_topology": "The TV did not report any Ambilight lights. This input needs a Philips Ambilight TV."
     }
   },
   "options": {
@@ -102,13 +136,44 @@
       "not_paired": {
         "title": "Pairing timed out",
         "description": "Your TV did not pair within 60 seconds. You can try again from Configure."
+      },
+      "tv": {
+        "title": "Hue Entertainment Bridge",
+        "description": "Lights and Philips TV for the experimental JointSpace input. The TV must be on: the settings are checked against it.",
+        "data": {
+          "lights": "Lights",
+          "tv_host": "TV address",
+          "tv_pair_again": "Pair with the TV again"
+        },
+        "data_description": {
+          "tv_host": "IP address or host name of the TV on your network.",
+          "tv_pair_again": "Asks the TV for a new PIN, for example after it was reset or refuses the stored pairing."
+        }
+      },
+      "tv_pin": {
+        "title": "Enter the PIN",
+        "description": "The TV is showing a PIN. Enter it here before it disappears. If it is refused or has expired, the TV shows a new one.",
+        "data": {
+          "pin": "PIN"
+        }
+      },
+      "tv_position": {
+        "title": "Light position",
+        "description": "Light {number} of {count}. In which direction is **{light}**, seen from the middle of the screen? The light follows the Ambilight colours on that part of the screen's edge. Lights left on Automatic share the top edge, from left to right in the order you selected them.",
+        "data": {
+          "position": "Direction"
+        }
       }
     },
     "progress": {
       "waiting_for_tv": "Waiting for your TV to pair…"
     },
     "error": {
-      "invalid_ip": "Not a valid IPv4 address"
+      "invalid_ip": "Not a valid IPv4 address",
+      "cannot_connect": "The TV did not answer. Check the address and that the TV is switched on.",
+      "invalid_auth": "The TV refused the PIN or the stored pairing. Try again with the PIN now on screen.",
+      "timeout": "The TV took too long to answer. Try again.",
+      "invalid_topology": "The TV did not report any Ambilight lights. This input needs a Philips Ambilight TV."
     }
   },
   "selector": {
@@ -117,6 +182,25 @@
         "auto": "Automatic (recommended)",
         "standalone": "Standalone server on port 80",
         "homeassistant": "Home Assistant's web server"
+      }
+    },
+    "input": {
+      "options": {
+        "huestream": "TV or app with Ambilight+hue (emulated Hue bridge)",
+        "jointspace": "Philips TV without Ambilight+hue (JointSpace, experimental)"
+      }
+    },
+    "tv_position": {
+      "options": {
+        "auto": "Automatic",
+        "0": "Above",
+        "45": "Top right corner",
+        "90": "Right",
+        "135": "Bottom right corner",
+        "180": "Below",
+        "225": "Bottom left corner",
+        "270": "Left",
+        "315": "Top left corner"
       }
     }
   },

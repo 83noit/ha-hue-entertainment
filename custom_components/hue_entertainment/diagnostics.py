@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 if TYPE_CHECKING:
     from . import HueEntertainmentConfigEntry
 
-TO_REDACT = {"clientkey", "initial_users"}
+TO_REDACT = {"clientkey", "initial_users", "tv_username", "tv_password"}
 
 
 async def async_get_config_entry_diagnostics(
@@ -21,7 +21,7 @@ async def async_get_config_entry_diagnostics(
     return {
         "entry": {
             "data": async_redact_data(dict(entry.data), TO_REDACT),
-            "options": dict(entry.options),
+            "options": async_redact_data(dict(entry.options), TO_REDACT),
         },
         "bridge": {
             "bridge_id": data.bridge_id,
@@ -34,6 +34,7 @@ async def async_get_config_entry_diagnostics(
         },
         "engine": data.engine.stats,
         "dtls": {"frames_coalesced_in_mailbox": data.mailbox.coalesced},
+        "jointspace": None if data.poller is None else data.poller.stats,
     }
 
 
