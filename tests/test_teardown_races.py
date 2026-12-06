@@ -379,3 +379,114 @@ class TestReleaseWhileRestoring:
         assert engine.status == "releasing"
         await engine.async_restore_lights()
         assert restores.targets == []
+
+
+class TestShutdown:
+    """async_shutdown(): what unload and Home Assistant stopping call."""
+
+    async def test_waits_for_every_teardown_not_only_the_latest(self, restores, monkeypatch):
+        """stop, start, stop: the first teardown is still held up by its drain loop."""
+        monkeypatch.setattr(_ent, "DRAIN_STOP_TIMEOUT", 0.2)
+        engine, _ = _engine({"light.a": BEFORE})
+        await engine.async_snapshot_lights()
+        release = asyncio.Event()
+
+        async def stubborn() -> None:
+            while not release.is_set():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await release.wait()
+
+        engine._drain_task.cancel()
+        zombie = engine._drain_task = asyncio.create_task(stubborn())
+        await asyncio.sleep(0)
+        first = asyncio.create_task(engine.async_restore_lights())
+        await asyncio.sleep(0)
+        await engine.async_snapshot_lights()
+        await asyncio.sleep(0)
+        second = asyncio.create_task(engine.async_restore_lights())
+        await restores.started(1)
+        restores.finish_all()
+        await second
+        older = [task for task in engine._teardowns if not task.done()]
+        assert len(older) == 1 and not first.done()  # the first teardown is still going
+
+        await asyncio.wait_for(engine.async_shutdown(), 2)
+
+        assert first.done() and not engine._teardowns
+        release.set()
+        await zombie
+
+    async def test_ends_a_running_session_and_waits_for_its_restore(self, restores):
+        engine, _ = _engine({"light.a": BEFORE})
+        await engine.async_snapshot_lights()
+        shutdown = asyncio.create_task(engine.async_shutdown())
+        await restores.started(1)
+        await _settle()
+        assert not shutdown.done()
+        restores.finish_all()
+        await shutdown
+        assert restores.completed == [0]
+        assert engine.status == "idle"
+
+    async def test_drops_a_pause_pending_on_an_idle_engine(self, restores):
+        engine, _ = _engine({"light.a": BEFORE})
+        await engine.async_pause(30)
+        (timer,) = scheduled_calls
+        assert engine.status == "paused"
+        await engine.async_shutdown()
+        assert timer.cancelled
+        assert engine.status == "idle"
+
+    async def test_drops_a_release_pending_on_an_idle_engine(self, restores):
+        engine, _ = _engine({"light.a": BEFORE})
+        await engine.async_release(30, 0)
+        (timer,) = scheduled_calls
+        assert engine.status == "releasing"
+        await engine.async_shutdown()
+        assert timer.cancelled
+        assert engine.status == "idle"
+
+    async def test_drops_a_pause_pending_in_classic_mode(self, restores):
+        engine, _ = _engine({"light.a": BEFORE})
+        engine.handle_light_command(1, {"on": True, "bri": 200})
+        await engine.async_pause(30)
+        (timer,) = scheduled_calls
+        await engine.async_shutdown()
+        assert timer.cancelled
+        engine._drain_task.cancel()
+        await asyncio.gather(engine._drain_task, return_exceptions=True)
+
+    async def test_does_not_raise_when_a_teardown_failed(self, restores, monkeypatch, caplog):
+        engine, _ = _engine({"light.a": BEFORE})
+        await engine.async_snapshot_lights()
+
+        async def failing(*_args) -> None:
+            await asyncio.sleep(0)
+            raise RuntimeError("teardown broke")
+
+        monkeypatch.setattr(engine, "_async_teardown", failing)
+        with caplog.at_level(logging.ERROR):
+            await engine.async_shutdown()
+            await _settle()
+        assert "teardown broke" in caplog.text
+
+    async def test_does_not_raise_when_an_earlier_teardown_failed(
+        self, restores, monkeypatch, caplog
+    ):
+        engine, _ = _engine({"light.a": BEFORE})
+        await engine.async_snapshot_lights()
+        gate = asyncio.Event()
+
+        async def failing(*_args) -> None:
+            await gate.wait()
+            raise RuntimeError("teardown broke")
+
+        monkeypatch.setattr(engine, "_async_teardown", failing)
+        caller = asyncio.create_task(engine.async_restore_lights())
+        await asyncio.sleep(0)
+        shutdown = asyncio.create_task(engine.async_shutdown())
+        await asyncio.sleep(0)
+        gate.set()
+        await shutdown  # does not raise
+        with pytest.raises(RuntimeError):
+            await caller

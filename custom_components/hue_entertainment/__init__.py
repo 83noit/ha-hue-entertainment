@@ -404,7 +404,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         await dtls_server.async_stop()
         await api_server.async_stop()
         await discovery.async_stop()
-        await engine.async_restore_lights()
+        await engine.async_shutdown()
         _LOGGER.info("Hue Entertainment Bridge stopped")
 
     if hass.state is CoreState.running:
@@ -456,7 +456,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HueEntertainmentConfigE
     await data.dtls_server.async_stop()
     await data.api_server.async_stop()
     await data.discovery.async_stop()
-    await data.engine.async_restore_lights()
+    await data.engine.async_shutdown()
     return unload_ok
 
 

@@ -86,7 +86,7 @@ async def test_caller_cancelled_while_the_drain_task_is_stopping_is_cancelled(re
     assert engine.is_active is False
     await restore.entered.wait()
     restore.finish.set()
-    await engine.async_restore_lights()  # waits for the teardown in flight
+    await engine.async_shutdown()  # waits for the teardown in flight
     assert (restore.started, restore.completed) == (1, 1)
     assert engine._drain_task is None
     assert engine._drain_running is False
@@ -102,34 +102,46 @@ async def test_caller_cancelled_during_the_restore_is_cancelled_and_lights_still
     assert restore.completed == 0  # still on its way, not abandoned
 
     restore.finish.set()
-    await engine.async_restore_lights()
+    await engine.async_shutdown()
     assert (restore.started, restore.completed) == (1, 1)
     assert engine._restoring is None
 
 
-async def test_second_caller_waits_for_the_restore_in_flight(restore):
+async def test_shutdown_waits_for_the_restore_in_flight(restore):
     """What unload and shutdown rely on: "restored" means the restore has landed."""
     engine = _engine()
     await engine.async_snapshot_lights()
     first = asyncio.create_task(engine.async_restore_lights())
     await restore.entered.wait()
-    second = asyncio.create_task(engine.async_restore_lights())
+    shutdown = asyncio.create_task(engine.async_shutdown())
     for _ in range(5):
         await asyncio.sleep(0)
-    assert not second.done()
+    assert not shutdown.done()
     restore.finish.set()
-    await asyncio.gather(first, second)
+    await asyncio.gather(first, shutdown)
     assert restore.started == 1
 
 
-async def test_cancelled_second_caller_does_not_interrupt_the_restore(restore):
+async def test_another_stop_does_not_wait_for_the_restore_in_flight(restore):
+    """A TV's stop request, a closed stream: nothing to end, so nothing to wait for."""
     engine = _engine()
     await engine.async_snapshot_lights()
     first = asyncio.create_task(engine.async_restore_lights())
     await restore.entered.wait()
-    second = asyncio.create_task(engine.async_restore_lights())
+    await asyncio.wait_for(engine.async_restore_lights(), 0.5)
+    assert restore.completed == 0
+    restore.finish.set()
+    await first
+
+
+async def test_cancelled_shutdown_does_not_interrupt_the_restore(restore):
+    engine = _engine()
+    await engine.async_snapshot_lights()
+    first = asyncio.create_task(engine.async_restore_lights())
+    await restore.entered.wait()
+    shutdown = asyncio.create_task(engine.async_shutdown())
     await asyncio.sleep(0)
-    assert await _cancelled(second)
+    assert await _cancelled(shutdown)
     restore.finish.set()
     await first
     assert restore.completed == 1

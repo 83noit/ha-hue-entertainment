@@ -272,7 +272,9 @@ class EntertainmentEngine:
         # latest, and the task doing it — see _async_teardown.
         self._restore_token: object | None = None
         self._restore_task: asyncio.Task[None] | None = None
-        # The teardown in progress, if any — see async_restore_lights.
+        # Teardowns still running (async_shutdown waits for them all), and
+        # the latest of them — see async_restore_lights.
+        self._teardowns: set[asyncio.Task[None]] = set()
         self._teardown_task: asyncio.Task[None] | None = None
         self._drain_task: asyncio.Task | None = None
         # True for as long as the drain loop is doing work — set synchronously
@@ -563,10 +565,10 @@ class EntertainmentEngine:
         pending release is resolved here too, whichever end-trigger fired.
         """
         if not self._active:
-            # Another path got here first and may still be restoring: the
-            # lights are only back once it is done.
-            if self._teardown_task is not None and not self._teardown_task.done():
-                await asyncio.shield(self._teardown_task)
+            # Nothing to end. If another path is still restoring the lights,
+            # that is its business: a TV's stop request or a closed stream
+            # must not be kept waiting for it. Unload and shutdown, which do
+            # need the lights back, use async_shutdown().
             return
         self._active = False
         self._cancel_release()
@@ -603,8 +605,28 @@ class EntertainmentEngine:
             loop=asyncio.get_running_loop(),
             eager_start=True,
         )
+        self._teardowns.add(self._teardown_task)
+        self._teardown_task.add_done_callback(self._teardowns.discard)
         self._teardown_task.add_done_callback(_log_teardown_failure)
         await asyncio.shield(self._teardown_task)
+
+    async def async_shutdown(self) -> None:
+        """End everything for good: unload and Home Assistant stopping.
+
+        Unlike a session's end, this returns only once the lights are back:
+        it waits for every teardown still running, not just one it started
+        itself. It also drops a pending pause or release, whose timers would
+        otherwise outlive the engine. A teardown that failed has said so in
+        the log; it does not make this raise.
+        """
+        self._cancel_pause()
+        self._cancel_release()
+        try:
+            await self.async_restore_lights()
+        except Exception:  # noqa: BLE001 — logged by the teardown itself
+            _LOGGER.debug("Teardown failed during shutdown", exc_info=True)
+        while pending := {task for task in self._teardowns if not task.done()}:
+            await asyncio.wait(pending)
 
     async def _async_teardown(
         self, drain: asyncio.Task[None] | None, saved: list[State] | None, token: object

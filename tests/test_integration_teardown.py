@@ -7,8 +7,10 @@ Needs ``pytest-homeassistant-custom-component``; skipped under the plain nix she
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import patch
 
+import aiohttp
 import pytest
 
 pytest.importorskip("pytest_homeassistant_custom_component")
@@ -36,13 +38,14 @@ def _source_ip():
 
 
 class SlowRestore:
-    def __init__(self) -> None:
+    def __init__(self, seconds: float = 0.3) -> None:
+        self.seconds = seconds
         self.entered = asyncio.Event()
         self.completed = 0
 
     async def __call__(self, *_args, **_kwargs) -> None:
         self.entered.set()
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(self.seconds)
         self.completed += 1
 
 
@@ -105,11 +108,49 @@ async def test_shutdown_during_the_watchdogs_teardown_still_restores_the_lights(
         assert not entry.runtime_data.engine.is_active
 
 
-async def test_stop_request_during_the_watchdogs_teardown_still_restores_the_lights(
+async def test_http_stop_during_the_watchdogs_teardown_is_answered_at_once(
     hass: HomeAssistant,
 ) -> None:
-    """The TV's own stop arrives while the watchdog is restoring: it cancels the watchdog."""
-    restore = SlowRestore()
+    """The TV's PUT stream.active=false while the watchdog is restoring the lights.
+
+    It cancels the watchdog, which must not abandon the restore; and it must
+    not be kept waiting for that restore either.
+    """
+    restore = SlowRestore(seconds=1.5)
+    with (
+        patch("custom_components.hue_entertainment.FRAME_TIMEOUT", 0.2),
+        patch("custom_components.hue_entertainment.FRAME_WATCHDOG_INTERVAL", 0.05),
+        patch("custom_components.hue_entertainment.entertainment.async_reproduce_state", restore),
+    ):
+        entry = await _streaming_entry(hass)
+        data = entry.runtime_data
+        data.user_store.add("tvuser", "00112233445566778899aabbccddeeff", "tv")
+        port = data.api_server._http_runner.addresses[0][1]
+        await asyncio.wait_for(restore.entered.wait(), 3)
+
+        started = time.monotonic()
+        async with aiohttp.ClientSession() as session:
+            async with session.put(
+                f"http://127.0.0.1:{port}/api/tvuser/groups/1",
+                json={"stream": {"active": False}},
+                timeout=aiohttp.ClientTimeout(total=5),
+            ) as response:
+                body = await response.json()
+        elapsed = time.monotonic() - started
+        assert response.status == 200
+        assert body == [{"success": {"/groups/1/stream/active": False}}]
+        assert elapsed < 0.75, f"the stop waited {elapsed:.2f} s for the restore"
+        assert restore.completed == 0  # still on its way: not abandoned, not waited for
+
+        async with asyncio.timeout(5):
+            assert await hass.config_entries.async_unload(entry.entry_id)
+    assert restore.completed == 1  # the unload, though, waited for the lights
+
+
+async def test_stop_callback_during_the_watchdogs_teardown_returns_at_once(
+    hass: HomeAssistant,
+) -> None:
+    restore = SlowRestore(seconds=1.0)
     with (
         patch("custom_components.hue_entertainment.FRAME_TIMEOUT", 0.2),
         patch("custom_components.hue_entertainment.FRAME_WATCHDOG_INTERVAL", 0.05),
@@ -118,7 +159,39 @@ async def test_stop_request_during_the_watchdogs_teardown_still_restores_the_lig
         entry = await _streaming_entry(hass)
         await asyncio.wait_for(restore.entered.wait(), 3)
 
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(0.5):
             await entry.runtime_data.api_server._set_entertainment_active(False, "tvuser")
-        assert restore.completed == 1
+        assert restore.completed == 0
         assert await hass.config_entries.async_unload(entry.entry_id)
+        assert restore.completed == 1
+
+
+async def test_unload_while_paused_and_idle_leaves_no_timer_behind(hass: HomeAssistant) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=DOMAIN,
+        data={
+            CONF_BRIDGE_ID: "001788FFFE0AB1C2",
+            CONF_LIGHTS: ["light.a"],
+            CONF_API_PORT: 0,
+            CONF_ENTERTAINMENT_PORT: 0,
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    engine = entry.runtime_data.engine
+    await hass.services.async_call(DOMAIN, "pause", {"seconds": 30}, blocking=True)
+    assert engine.status == "paused"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert engine.status == "idle"
+    assert engine._pause_cancel is None
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    engine = entry.runtime_data.engine
+    await hass.services.async_call(DOMAIN, "release", {"seconds": 30}, blocking=True)
+    assert engine.status == "releasing"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert engine.status == "idle"
+    assert engine._release_cancel is None
