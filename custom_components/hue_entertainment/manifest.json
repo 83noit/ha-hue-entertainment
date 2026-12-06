@@ -20,6 +20,8 @@
   "loggers": [
     "custom_components.hue_entertainment.dtls_psk.server"
   ],
-  "requirements": [],
+  "requirements": [
+    "ha-philipsjs>=3.2.2"
+  ],
   "version": "0.3.4"
 }

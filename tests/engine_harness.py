@@ -137,3 +137,7 @@ def v2_header(color_space: int = const.COLOR_SPACE_RGB, api_version: int = 0x02)
 
 def v2_channel(channel_id: int, r: int, g: int, b: int) -> bytes:
     return bytes([channel_id]) + struct.pack(">HHH", r, g, b)
+
+
+# The JointSpace input's module needs nothing from Home Assistant either
+jointspace = _load("hue_entertainment.jointspace", "jointspace.py")
