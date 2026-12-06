@@ -261,6 +261,8 @@ class EntertainmentEngine:
         # starts meanwhile (an app's stop-then-start) adopts it instead of
         # snapshotting half-restored stream colours.
         self._restoring: list[State] | None = None
+        # The teardown in progress, if any — see async_restore_lights.
+        self._teardown_task: asyncio.Task[None] | None = None
         self._drain_task: asyncio.Task | None = None
         # True for as long as the drain loop is doing work — set synchronously
         # when the task is created, cleared in the loop's own `finally` (which
@@ -550,16 +552,39 @@ class EntertainmentEngine:
         pending release is resolved here too, whichever end-trigger fired.
         """
         if not self._active:
+            # Another path got here first and may still be restoring: the
+            # lights are only back once it is done.
+            if self._teardown_task is not None and not self._teardown_task.done():
+                await asyncio.shield(self._teardown_task)
             return
         self._active = False
         self._cancel_release()
+        # The rest runs as its own task, started here and now (so everything
+        # up to its first wait still happens before this method yields), and
+        # shielded: whoever is waiting for it may be cancelled — a watchdog
+        # stopped by an unload, an input being shut down — without the
+        # teardown stopping half-way and the lights staying as the stream
+        # left them. Once begun it always runs to its (bounded) end.
+        self._teardown_task = asyncio.Task(
+            self._async_teardown(), loop=asyncio.get_running_loop(), eager_start=True
+        )
+        await asyncio.shield(self._teardown_task)
+
+    async def _async_teardown(self) -> None:
+        """End of a session: stop the drain loop, then put the lights back."""
         if self._drain_task is not None and not self._drain_task.done():
             self._drain_task.cancel()
             try:
                 await self._drain_task
             except asyncio.CancelledError:
-                pass
-            self._drain_task = None
+                # The drain task's own cancellation, asked for just above.
+                # Not this task's: that one has to get through.
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    self._drain_running = False
+                    raise
+            finally:
+                self._drain_task = None
         # The drain loop's own `finally` resets this on every exit — except
         # when the task was cancelled before its first step ever ran (session
         # ended in the same event-loop turn it started), in which case the
