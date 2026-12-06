@@ -27,6 +27,7 @@ from .const import (
     COLOR_SPACE_XY,
     DEFAULT_SETTLE_SECONDS,
     DEFAULT_YIELD_SECONDS,
+    DRAIN_STOP_TIMEOUT,
     HUESTREAM_CHANNEL_SIZE,
     HUESTREAM_HEADER,
     HUESTREAM_HEADER_SIZE,
@@ -218,6 +219,12 @@ class FrameMailbox:
             self._scheduled = False
         if frame is not None:
             self._handler(frame)
+
+
+def _log_teardown_failure(task: asyncio.Task[None]) -> None:
+    """Say so when a teardown failed: its caller may be gone (cancelled) by then."""
+    if not task.cancelled() and (err := task.exception()) is not None:
+        _LOGGER.error("Ending the entertainment session failed", exc_info=err)
 
 
 class EntertainmentEngine:
@@ -588,6 +595,7 @@ class EntertainmentEngine:
             loop=asyncio.get_running_loop(),
             eager_start=True,
         )
+        self._teardown_task.add_done_callback(_log_teardown_failure)
         await asyncio.shield(self._teardown_task)
 
     async def _async_teardown(
@@ -596,15 +604,13 @@ class EntertainmentEngine:
         """End of a session: wait for its drain loop to stop, then put the lights back."""
         if drain is not None:
             try:
-                await drain
+                await self._async_drain_stopped(drain)
             except asyncio.CancelledError:
-                # The drain task's own cancellation, asked for by the caller.
-                # Not this task's: that one has to get through.
-                current = asyncio.current_task()
-                if current is not None and current.cancelling():
-                    if self._restoring is saved:
-                        self._restoring = None
-                    raise
+                # This task's own cancellation (the drain loop's is dealt
+                # with in there): the restore is not going to happen.
+                if self._restoring is saved:
+                    self._restoring = None
+                raise
         if saved:
             self._restoring = saved
             try:
@@ -628,6 +634,31 @@ class EntertainmentEngine:
                 if self._restoring is saved:
                     self._restoring = None
             _LOGGER.info("Restored %d lights to pre-entertainment state", len(saved))
+
+    async def _async_drain_stopped(self, drain: asyncio.Task[None]) -> None:
+        """Wait, within bounds, for a cancelled drain loop to have stopped."""
+        if not asyncio.isfuture(drain):
+            # Not a real task (the hermetic tests' stand-in): await it as is.
+            try:
+                await drain
+            except asyncio.CancelledError:
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    raise
+            return
+        # asyncio.wait, not a bare await under a timeout: cancelling a task
+        # that awaits another only cancels that other one again, so a loop
+        # that swallows its cancellation would hold the waiter for good —
+        # and with it every later teardown, unload and shutdown included.
+        done, _ = await asyncio.wait({drain}, timeout=DRAIN_STOP_TIMEOUT)
+        if not done:
+            _LOGGER.error(
+                "The light command loop did not stop within %.0f s; "
+                "restoring the lights without waiting for it",
+                DRAIN_STOP_TIMEOUT,
+            )
+        elif not drain.cancelled() and (err := drain.exception()) is not None:
+            _LOGGER.error("The light command loop ended with an error", exc_info=err)
 
     async def async_pause(self, seconds: float) -> None:
         """Suppress frame/command effects for `seconds`, then resume automatically.

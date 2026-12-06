@@ -8,6 +8,8 @@ that records what it was asked to restore and finishes when told to.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -162,3 +164,111 @@ async def test_classic_command_after_a_teardown_gets_a_fresh_drain_loop(restores
     assert engine.status == "classic"
     classic_drain.cancel()
     await asyncio.gather(classic_drain, return_exceptions=True)
+
+
+class TestDrainLoopThatWillNotStop:
+    async def _stubborn_engine(self, monkeypatch):
+        monkeypatch.setattr(_ent, "DRAIN_STOP_TIMEOUT", 0.05)
+        engine, _ = _engine({"light.a": BEFORE})
+        await engine.async_snapshot_lights()
+        release = asyncio.Event()
+
+        async def stubborn() -> None:
+            while not release.is_set():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await release.wait()
+
+        engine._drain_task.cancel()
+        engine._drain_task = asyncio.create_task(stubborn())
+        await asyncio.sleep(0)
+        return engine, engine._drain_task, release
+
+    async def test_restore_goes_ahead_and_says_so(self, restores, monkeypatch, caplog):
+        engine, zombie, release = await self._stubborn_engine(monkeypatch)
+        with caplog.at_level(logging.ERROR):
+            ending = asyncio.create_task(engine.async_restore_lights())
+            await asyncio.wait_for(restores.started(1), 2)
+            restores.finish_all()
+            await asyncio.wait_for(ending, 2)
+        assert restores.targets == [[BEFORE]]
+        assert "did not stop" in caplog.text
+        assert engine.status == "idle"
+        release.set()
+        await zombie
+
+    async def test_next_session_is_not_held_up(self, restores, monkeypatch):
+        engine, zombie, release = await self._stubborn_engine(monkeypatch)
+        ending = asyncio.create_task(engine.async_restore_lights())
+        await asyncio.sleep(0)
+        await engine.async_snapshot_lights()  # while the old loop still refuses
+        assert engine.is_active and engine._drain_task is not zombie
+        await asyncio.wait_for(restores.started(1), 2)
+        restores.finish_all()
+        await asyncio.wait_for(ending, 2)
+        assert engine._drain_running is True
+        release.set()
+        await zombie
+        engine._drain_task.cancel()
+        await asyncio.gather(engine._drain_task, return_exceptions=True)
+
+
+class TestTeardownTaskItself:
+    async def test_cancelled_while_waiting_for_the_drain_loop(self, restores):
+        """Not the drain loop's cancellation: it gets through, and nothing is left half-set."""
+        engine, _ = _engine({"light.a": BEFORE})
+        await engine.async_snapshot_lights()
+        await asyncio.sleep(0)
+        caller = asyncio.create_task(engine.async_restore_lights())
+        await asyncio.sleep(0)  # the teardown waits for the drain loop
+        teardown = engine._teardown_task
+        assert not teardown.done()
+
+        teardown.cancel()
+        await asyncio.gather(caller, return_exceptions=True)
+
+        assert teardown.cancelled() and caller.cancelled()
+        assert restores.targets == []  # never got as far as the restore
+        assert engine._restoring is None  # no later session adopts a restore that isn't coming
+        assert engine.status == "idle"
+        assert engine._drain_task is None and engine._drain_running is False
+
+        await engine.async_snapshot_lights()  # the engine still works
+        assert engine._saved_states == [BEFORE]
+        ending = asyncio.create_task(engine.async_restore_lights())
+        await restores.started(1)
+        restores.finish_all()
+        await ending
+
+    async def test_failure_is_logged_even_when_the_caller_is_gone(
+        self, restores, monkeypatch, caplog
+    ):
+        engine, _ = _engine({"light.a": BEFORE})
+        await engine.async_snapshot_lights()
+        gate = asyncio.Event()
+
+        async def failing(*_args) -> None:
+            await gate.wait()
+            raise RuntimeError("teardown broke")
+
+        monkeypatch.setattr(engine, "_async_teardown", failing)
+        caller = asyncio.create_task(engine.async_restore_lights())
+        await asyncio.sleep(0)
+        caller.cancel()
+        await asyncio.gather(caller, return_exceptions=True)
+        with caplog.at_level(logging.ERROR):
+            gate.set()
+            await _settle()
+        assert "Ending the entertainment session failed" in caplog.text
+        assert "teardown broke" in caplog.text
+
+    async def test_failure_still_reaches_a_caller_that_is_waiting(self, restores, monkeypatch):
+        engine, _ = _engine({"light.a": BEFORE})
+        await engine.async_snapshot_lights()
+
+        async def failing(*_args) -> None:
+            raise RuntimeError("teardown broke")
+
+        monkeypatch.setattr(engine, "_async_teardown", failing)
+        with pytest.raises(RuntimeError, match="teardown broke"):
+            await engine.async_restore_lights()
+        await _settle()

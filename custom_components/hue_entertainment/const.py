@@ -46,6 +46,7 @@ RESTORE_TRANSITION = 1.5  # seconds for light transition on restore
 RESTORE_TIMEOUT = RESTORE_TRANSITION * 4  # bound on async_reproduce_state; a light that never
 # answers must not hang teardown — see EntertainmentEngine.async_restore_lights
 CLASSIC_DRAIN_IDLE = 2.0  # seconds without classic-mode commands before the drain loop exits
+DRAIN_STOP_TIMEOUT = 2.0  # bound on waiting for the drain loop to stop at the end of a session
 
 # pause() / release(): shared "quiet please" contract for external callers
 # coordinating radio airtime (pause) or an intent change like a lighting sweep
