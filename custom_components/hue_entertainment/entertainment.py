@@ -314,18 +314,7 @@ class EntertainmentEngine:
         if parsed is None:
             return
 
-        now = time.monotonic()
-        if not self._release_forcing:
-            # Update last_frame_time on every valid frame so the watchdog can
-            # detect silence. Once forcing a release, this deliberately stops:
-            # pretending the frames went silent is what makes the *existing*
-            # watchdog tear the session down for us — see async_release().
-            self.last_frame_time = now
-
         api_version, color_space, channels = parsed
-
-        self._total_frames_received += 1
-        self._window_received += 1
 
         if not self._first_frame_logged:
             self._first_frame_logged = True
@@ -339,16 +328,35 @@ class EntertainmentEngine:
                 len(data),
             )
 
+        if api_version == 0x02:
+            channels = self._v2_channels_to_light_ids(channels)
+
+        self.handle_channels(channels, color_space)
+
+    def handle_channels(self, channels: list[ChannelColor], color_space: int) -> None:
+        """Take one frame of colours from any input and update the light slots.
+
+        ``channels`` are keyed by the mapping's ``channel_id`` (the 1-based
+        light id), whatever the input's own addressing is.
+        """
+        now = time.monotonic()
+        if not self._release_forcing:
+            # Update last_frame_time on every valid frame so the watchdog can
+            # detect silence. Once forcing a release, this deliberately stops:
+            # pretending the frames went silent is what makes the *existing*
+            # watchdog tear the session down for us — see async_release().
+            self.last_frame_time = now
+
+        self._total_frames_received += 1
+        self._window_received += 1
+
         self._log_fps(now)
 
         if self._suppressed:
             # Paused or releasing: the frame still counts toward the session
-            # totals above (an honest count of what the TV sent), but its
+            # totals above (an honest count of what the input sent), but its
             # effect on the lights is dropped.
             return
-
-        if api_version == 0x02:
-            channels = self._v2_channels_to_light_ids(channels)
 
         # Write freshest colour into per-light slots (drain loop sends them)
         for channel in channels:
