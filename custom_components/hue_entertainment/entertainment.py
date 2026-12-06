@@ -268,6 +268,10 @@ class EntertainmentEngine:
         # starts meanwhile (an app's stop-then-start) adopts it instead of
         # snapshotting half-restored stream colours.
         self._restoring: list[State] | None = None
+        # The restore step of the latest teardown: what marks it as the
+        # latest, and the task doing it — see _async_teardown.
+        self._restore_token: object | None = None
+        self._restore_task: asyncio.Task[None] | None = None
         # The teardown in progress, if any — see async_restore_lights.
         self._teardown_task: asyncio.Task[None] | None = None
         self._drain_task: asyncio.Task | None = None
@@ -581,8 +585,12 @@ class EntertainmentEngine:
         self._drain_running = False
         saved = self._saved_states
         self._saved_states = None
+        token = None
         if saved:
+            # One restore at a time, the latest teardown's: an earlier one
+            # still on its way (the session it followed was short) gives way.
             self._restoring = saved
+            token = self._restore_token = object()
         self.reset_stats()
         self._notify()
         # The rest runs as its own task, started here and now, and shielded:
@@ -591,7 +599,7 @@ class EntertainmentEngine:
         # half-way and the lights staying as the stream left them. Once begun
         # it always runs to its (bounded) end.
         self._teardown_task = asyncio.Task(
-            self._async_teardown(drain, saved),
+            self._async_teardown(drain, saved, token),
             loop=asyncio.get_running_loop(),
             eager_start=True,
         )
@@ -599,7 +607,7 @@ class EntertainmentEngine:
         await asyncio.shield(self._teardown_task)
 
     async def _async_teardown(
-        self, drain: asyncio.Task[None] | None, saved: list[State] | None
+        self, drain: asyncio.Task[None] | None, saved: list[State] | None, token: object
     ) -> None:
         """End of a session: wait for its drain loop to stop, then put the lights back."""
         if drain is not None:
@@ -608,32 +616,62 @@ class EntertainmentEngine:
             except asyncio.CancelledError:
                 # This task's own cancellation (the drain loop's is dealt
                 # with in there): the restore is not going to happen.
-                if self._restoring is saved:
-                    self._restoring = None
+                if self._restore_token is token:
+                    self._call_off_restore()
                 raise
-        if saved:
-            self._restoring = saved
-            try:
-                await asyncio.wait_for(
-                    async_reproduce_state(
-                        self._hass,
-                        saved,
-                        reproduce_options={"transition": RESTORE_TRANSITION},
-                    ),
-                    timeout=RESTORE_TIMEOUT,
-                )
-            except TimeoutError:
-                _LOGGER.warning(
-                    "Restoring %d lights timed out after %.1fs", len(saved), RESTORE_TIMEOUT
-                )
-                return
-            except Exception as err:  # noqa: BLE001 — best effort (e.g. ZHA already down at shutdown)
-                _LOGGER.warning("Could not restore %d lights: %s", len(saved), err)
-                return
-            finally:
-                if self._restoring is saved:
-                    self._restoring = None
-            _LOGGER.info("Restored %d lights to pre-entertainment state", len(saved))
+        if not saved or self._restore_token is not token:
+            # Nothing to put back; or a later teardown has taken this restore
+            # over; or release() called it off.
+            return
+        previous = self._restore_task
+        if previous is not None and not previous.done():
+            previous.cancel()
+        # Its own task, so that release() can call off just this step.
+        restore = self._restore_task = asyncio.get_running_loop().create_task(
+            self._async_restore(saved)
+        )
+        try:
+            await restore
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
+            _LOGGER.debug("Light restore called off (lights released, or a newer restore)")
+        finally:
+            if self._restore_task is restore:
+                self._restore_task = None
+            if self._restore_token is token:
+                # Still the current restore: it has landed (or given up)
+                self._restore_token = None
+                self._restoring = None
+
+    async def _async_restore(self, saved: list[State]) -> None:
+        """Put the lights back, best effort and within RESTORE_TIMEOUT."""
+        try:
+            await asyncio.wait_for(
+                async_reproduce_state(
+                    self._hass,
+                    saved,
+                    reproduce_options={"transition": RESTORE_TRANSITION},
+                ),
+                timeout=RESTORE_TIMEOUT,
+            )
+        except TimeoutError:
+            _LOGGER.warning(
+                "Restoring %d lights timed out after %.1fs", len(saved), RESTORE_TIMEOUT
+            )
+            return
+        except Exception as err:  # noqa: BLE001 — best effort (e.g. ZHA already down at shutdown)
+            _LOGGER.warning("Could not restore %d lights: %s", len(saved), err)
+            return
+        _LOGGER.info("Restored %d lights to pre-entertainment state", len(saved))
+
+    def _call_off_restore(self) -> None:
+        """Forget the restore target and stop a restore on its way."""
+        self._restore_token = None
+        self._restoring = None
+        if self._restore_task is not None and not self._restore_task.done():
+            self._restore_task.cancel()
 
     async def _async_drain_stopped(self, drain: asyncio.Task[None]) -> None:
         """Wait, within bounds, for a cancelled drain loop to have stopped."""
@@ -772,6 +810,11 @@ class EntertainmentEngine:
         self._reset_mappings()
         resolved = seconds if seconds > 0 else DEFAULT_YIELD_SECONDS
         self._saved_states = None  # nothing to restore — the caller's new state IS correct
+        # ...and that holds for a restore the previous session's end has
+        # already begun: left alone it would land after the caller's sweep
+        # and relight the room, and the next session would take its target
+        # for the lights' real "before".
+        self._call_off_restore()
         self._releasing = True
         self._release_forcing = False
         self._notify()

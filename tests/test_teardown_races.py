@@ -272,3 +272,110 @@ class TestTeardownTaskItself:
         with pytest.raises(RuntimeError, match="teardown broke"):
             await engine.async_restore_lights()
         await _settle()
+
+
+class TestOverlappingTeardowns:
+    """stop, start while the restore is on its way, stop again."""
+
+    async def _two_teardowns(self, restores):
+        states = {"light.a": BEFORE}
+        engine, _ = _engine(states)
+        await engine.async_snapshot_lights()
+        await asyncio.sleep(0)
+        first = asyncio.create_task(engine.async_restore_lights())
+        await restores.started(1)
+        states["light.a"] = STREAM
+        await engine.async_snapshot_lights()  # adopts the restore in flight as its "before"
+        assert engine._saved_states == [BEFORE]
+        await asyncio.sleep(0)
+        second = asyncio.create_task(engine.async_restore_lights())
+        await restores.started(2)
+        return engine, states, first, second
+
+    async def test_the_newer_restore_replaces_the_older_one(self, restores):
+        engine, _, first, second = await self._two_teardowns(restores)
+        await first  # gave way
+        assert restores.cancelled == [0]
+        assert not second.done()
+        assert restores.targets == [[BEFORE], [BEFORE]]
+        restores.finish_all()
+        await second
+        assert restores.completed == [1]
+
+    async def test_restore_target_stays_until_the_restore_in_flight_lands(self, restores):
+        engine, states, first, second = await self._two_teardowns(restores)
+        await first
+        # The older teardown is over; the lights are still on their way back.
+        assert engine._restoring == [BEFORE]
+        states["light.a"] = STREAM
+        await engine.async_snapshot_lights()
+        assert engine._saved_states == [BEFORE]  # not the stream's colours
+        restores.finish_all()
+        await second
+        assert engine._restoring is None
+        third = asyncio.create_task(engine.async_restore_lights())
+        await restores.started(3)
+        restores.finish_all()
+        await third
+        assert restores.targets[-1] == [BEFORE]
+        assert engine._restoring is None
+
+
+class TestReleaseWhileRestoring:
+    """release(): the caller's sweep is the truth, also against a restore already begun."""
+
+    async def test_release_calls_off_the_restore_in_flight(self, restores):
+        states = {"light.a": BEFORE}
+        engine, _ = _engine(states)
+        await engine.async_snapshot_lights()
+        await asyncio.sleep(0)
+        ending = asyncio.create_task(engine.async_restore_lights())
+        await restores.started(1)
+
+        await engine.async_release(5, 0)
+
+        await ending
+        assert restores.cancelled == [0] and restores.completed == []
+        assert engine._restoring is None
+
+    async def test_session_after_the_release_snapshots_what_the_sweep_left(self, restores):
+        states = {"light.a": BEFORE}
+        engine, _ = _engine(states)
+        await engine.async_snapshot_lights()
+        await asyncio.sleep(0)
+        ending = asyncio.create_task(engine.async_restore_lights())
+        await restores.started(1)
+        await engine.async_release(5, 0)
+        swept = MagicMock(state="off")
+        states["light.a"] = swept
+        await engine.async_snapshot_lights()
+        assert engine._saved_states == [swept]
+        await ending
+        last = asyncio.create_task(engine.async_restore_lights())
+        await restores.started(2)
+        restores.finish_all()
+        await last
+        assert restores.targets[-1] == [swept]
+
+    async def test_release_before_the_restore_has_begun_prevents_it(self, restores):
+        """The teardown is still waiting for the drain loop when the release comes."""
+        engine, _ = _engine({"light.a": BEFORE})
+        await engine.async_snapshot_lights()
+        await asyncio.sleep(0)
+        ending = asyncio.create_task(engine.async_restore_lights())
+        await asyncio.sleep(0)
+        assert engine._restoring == [BEFORE]
+        await engine.async_release(5, 0)
+        await ending
+        await _settle()
+        assert restores.targets == []
+        assert engine._restoring is None
+
+    async def test_release_with_nothing_restoring_is_as_before(self, restores):
+        engine, _ = _engine({"light.a": BEFORE})
+        await engine.async_snapshot_lights()
+        await engine.async_release(5, 0)
+        assert engine._saved_states is None
+        assert engine.status == "releasing"
+        await engine.async_restore_lights()
+        assert restores.targets == []

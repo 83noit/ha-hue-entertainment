@@ -93,7 +93,11 @@ switch off and *stay* off. Release:
 
 1. **Discards the pending restore target immediately.** Whatever the caller
    sets next is now correct — there is nothing to restore back to, so the
-   session ending later won't relight the room.
+   session ending later won't relight the room. That holds for a session
+   that has *just* ended, too: a restore already on its way to the lights
+   is called off (lights it has already reached keep what they got; the
+   rest are left alone), and a `release` that lands after the session
+   ended but before its restore began prevents that restore altogether.
 2. **Drops frame/command effects immediately**, same as pause — including
    anything already queued but not yet sent, so a live stream can't undo the
    sweep a fraction of a second later.
@@ -171,6 +175,11 @@ about the outcome:
 - **Calling `release` again while already releasing** restarts its grace
   period the same way — safe for a caller that isn't sure an earlier call
   landed.
+- **`release` always wins over a restore.** Whether the session is still
+  running, is being torn down, or ended a moment ago and its restore is
+  still in flight, nothing puts the pre-session state back after a
+  `release`. Like any command already mid-send, a restore command already
+  on the wire cannot be recalled — `settle_seconds` covers that gap too.
 
 ## Observability
 
