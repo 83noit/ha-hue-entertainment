@@ -85,12 +85,25 @@ driving the lights right now) and a diagnostic **Status** sensor (`idle` / `stre
 `classic` / `paused` / `releasing`). Full contract, examples and edge cases:
 [docs/pause-release.md](docs/pause-release.md).
 
+## Philips TVs without Ambilight+hue (experimental)
+
+Some recent Philips TVs (the OLED909 is the reported case) no longer have the Ambilight+hue menu
+and cannot pair with any Hue bridge. For those, the integration has a second, **experimental**
+colour source: instead of waiting for the TV to stream, Home Assistant asks the TV for its
+Ambilight colours 4 times per second over the TV's JointSpace API and drives the same lights with
+them. Choose it when adding the integration, enter the TV's address and the PIN it shows, and tell
+it in which direction each light sits. It needs no port on the Home Assistant host.
+
+It has not been run against a real TV yet. Setup, behaviour, limits and what to report from a
+first test: [docs/jointspace.md](docs/jointspace.md).
+
 ## Requirements
 
 - Home Assistant 2024.11+
 - [ZHA](https://www.home-assistant.io/integrations/zha/) with colour-capable Zigbee lights
 - A Philips TV with Ambilight (or any device that speaks the Hue Entertainment API)
 - Port 80 (TCP) and port 2100 (UDP) reachable on the HA host from the TV — the TV hardcodes both
+  (not needed for the [experimental JointSpace source](docs/jointspace.md))
 
 ## Installation
 
@@ -109,7 +122,8 @@ driving the lights right now) and a diagnostic **Status** sensor (`idle` / `stre
 
 1. Go to **Settings > Devices & Services > Add Integration**
 2. Search for **Hue Entertainment Bridge**
-3. Select the Zigbee lights to include in the entertainment area
+3. Select the Zigbee lights to include in the entertainment area (leave the colour source on its
+   default unless your TV has no Ambilight+hue menu — see [above](#philips-tvs-without-ambilighthue-experimental))
 4. The pairing wizard starts a 60-second window — trigger a Hue bridge search on your TV
 5. Once paired, the integration is ready
 
