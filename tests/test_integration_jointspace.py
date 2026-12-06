@@ -24,9 +24,7 @@ from pytest_homeassistant_custom_component.common import (  # noqa: E402
 
 from custom_components.hue_entertainment import jointspace as js  # noqa: E402
 from custom_components.hue_entertainment.const import (  # noqa: E402
-    CONF_API_PORT,
     CONF_BRIDGE_ID,
-    CONF_ENTERTAINMENT_PORT,
     CONF_INPUT,
     CONF_LIGHTS,
     CONF_TV_HOST,
@@ -78,8 +76,6 @@ def tv_entry(tv: fake_tv.FakeTV, **data) -> MockConfigEntry:
         CONF_TV_USERNAME: tv.username,
         CONF_TV_PASSWORD: tv.password,
         CONF_TV_POSITIONS: {"light.a": "270", "light.b": "auto"},
-        CONF_API_PORT: 0,
-        CONF_ENTERTAINMENT_PORT: 0,
     }
     base.update(data)
     return MockConfigEntry(domain=DOMAIN, unique_id=DOMAIN, data=base, title="Hue Entertainment")
@@ -264,6 +260,36 @@ async def test_tv_absent_at_setup_does_not_fail_the_entry(
     show(tv, RED)
     await until(lambda: hass.states.get(status).state == "streaming")
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_entry_serves_nothing_and_needs_no_libssl(hass: HomeAssistant, tv) -> None:
+    """No HTTP or DTLS listener, no mDNS record, and libssl is never loaded."""
+    from custom_components.hue_entertainment.dtls_psk import OpenSSLUnavailable  # noqa: PLC0415
+
+    def _no(*_args, **_kwargs):
+        raise AssertionError("not for a JointSpace entry")
+
+    async_mock_service(hass, "light", "turn_on")
+    no_libssl = OpenSSLUnavailable("cannot load libssl.so.3")
+    with (
+        patch("custom_components.hue_entertainment.load_libssl", side_effect=no_libssl),
+        patch(
+            "custom_components.hue_entertainment.dtls_psk.server.load_libssl",
+            side_effect=no_libssl,
+        ),
+        patch("custom_components.hue_entertainment.hue_api.HueAPIServer.async_start", _no),
+        patch("custom_components.hue_entertainment.hue_api.web.TCPSite", _no),
+        patch("custom_components.hue_entertainment.discovery.HueBridgeDiscovery.async_start", _no),
+    ):
+        entry = await setup(hass, tv_entry(tv))
+        _, status = sensors(hass, entry)
+        assert entry.runtime_data.dtls_server is None
+        show(tv, RED)
+        await until(lambda: hass.states.get(status).state == "streaming")
+        show(tv, BLACK)
+        await until(lambda: hass.states.get(status).state == "idle")
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    assert entry.state is ConfigEntryState.NOT_LOADED
 
 
 async def test_unload_while_a_session_is_ending_does_not_hang(hass: HomeAssistant, tv) -> None:

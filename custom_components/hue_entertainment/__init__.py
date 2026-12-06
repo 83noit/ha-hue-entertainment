@@ -153,7 +153,7 @@ class HueEntertainmentData:
 
     bridge_id: str
     api_server: HueAPIServer
-    dtls_server: DTLSPSKServer
+    dtls_server: DTLSPSKServer | None  # None for a JointSpace entry
     discovery: HueBridgeDiscovery
     engine: EntertainmentEngine
     user_store: UserStore
@@ -183,16 +183,21 @@ def _option(entry: ConfigEntry, key: str) -> Any:
 
 async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEntry) -> bool:
     """Set up Hue Entertainment Bridge from a config entry."""
-    # Entertainment streaming needs OpenSSL 3's libssl. Fail permanently (no
-    # retry: a missing library won't appear) with a readable reason.
-    try:
-        await hass.async_add_executor_job(load_libssl)
-    except OpenSSLUnavailable as err:
-        raise ConfigEntryError(
-            translation_domain=DOMAIN,
-            translation_key="openssl_unavailable",
-            translation_placeholders={"error": str(err)},
-        ) from err
+    # A JointSpace entry asks the TV for its colours: it serves nothing, so
+    # the bridge's servers, mDNS record and libssl stay out of it.
+    bridge = entry_input(entry) != INPUT_JOINTSPACE
+
+    if bridge:
+        # Entertainment streaming needs OpenSSL 3's libssl. Fail permanently (no
+        # retry: a missing library won't appear) with a readable reason.
+        try:
+            await hass.async_add_executor_job(load_libssl)
+        except OpenSSLUnavailable as err:
+            raise ConfigEntryError(
+                translation_domain=DOMAIN,
+                translation_key="openssl_unavailable",
+                translation_placeholders={"error": str(err)},
+            ) from err
 
     light_entities: list[str] = entry.options.get(CONF_LIGHTS, entry.data.get(CONF_LIGHTS, []))
 
@@ -291,14 +296,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
                 hass, _on_entertainment_stop(), name=f"{DOMAIN}_dtls_closed"
             )
 
-    dtls_server = DTLSPSKServer(
-        host=bind_ip or "0.0.0.0",
-        port=ent_port,
-        psk_callback=psk_lookup,
-        frame_callback=mailbox.put,
-        loop=None,  # mailbox.put is thread-safe; it schedules onto hass.loop itself
-        read_timeout=FRAME_TIMEOUT,
-        session_end_callback=_on_dtls_session_end,
+    dtls_server = (
+        DTLSPSKServer(
+            host=bind_ip or "0.0.0.0",
+            port=ent_port,
+            psk_callback=psk_lookup,
+            frame_callback=mailbox.put,
+            loop=None,  # mailbox.put is thread-safe; it schedules onto hass.loop itself
+            read_timeout=FRAME_TIMEOUT,
+            session_end_callback=_on_dtls_session_end,
+        )
+        if bridge
+        else None
     )
 
     # mDNS discovery — use HA's shared zeroconf instance
@@ -335,7 +344,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         api_server.clear_entertainment()
         # End the DTLS session too, so the server is free for the next client
         # right away instead of sitting in the old read loop until it idles out.
-        dtls_server.abort_session()
+        if dtls_server is not None:
+            dtls_server.abort_session()
         await engine.async_restore_lights()
 
     async def _frame_watchdog() -> None:
@@ -370,7 +380,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             # Another client takes over: drop the previous client's stream so
             # the newcomer's DTLS handshake isn't stuck behind it. The room's
             # "before" snapshot stays; listeners learn the new owner.
-            dtls_server.abort_session()
+            if dtls_server is not None:
+                dtls_server.abort_session()
             async_dispatcher_send(hass, SIGNAL_ENTERTAINMENT_CHANGED)
         session_owner = username
         await engine.async_snapshot_lights()
@@ -401,7 +412,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         cancel_watchdog=_cancel_watchdog,
     )
 
-    if entry_input(entry) == INPUT_JOINTSPACE:
+    if not bridge:
         # Experimental: Ambilight colours polled from the TV. The poller runs
         # sessions through the same start/stop paths as the Hue API.
         entry.runtime_data.poller = JointSpacePoller(
@@ -428,6 +439,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
 
     async def _async_start(_event: Event | None = None) -> None:
         """Start servers once HA is fully running."""
+        if dtls_server is None:
+            _start_poller()
+            _LOGGER.info(
+                "Hue Entertainment started on the JointSpace input (experimental): tv=%s, lights=%d",
+                _option(entry, CONF_TV_HOST),
+                len(light_entities),
+            )
+            return
         try:
             await api_server.async_start()
             await dtls_server.async_start()
@@ -457,7 +476,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             len(light_entities),
             len(user_store.users),
         )
-        _start_poller()
 
     async def _async_stop(event: Event) -> None:
         """Clean up on HA shutdown."""
@@ -466,7 +484,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         # Stop the servers first: HA's shutdown budget is short, and if the
         # light restore (transition) gets cut off the DTLS thread must not
         # outlive the event loop.
-        await dtls_server.async_stop()
+        if dtls_server is not None:
+            await dtls_server.async_stop()
         await api_server.async_stop()
         await discovery.async_stop()
         await engine.async_shutdown()
@@ -525,7 +544,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: HueEntertainmentConfigE
     # Same order as HA shutdown: stop the inputs first so no frame re-dirties a
     # slot while the lights are being restored.
     await data.async_stop_poller()
-    await data.dtls_server.async_stop()
+    if data.dtls_server is not None:
+        await data.dtls_server.async_stop()
     await data.api_server.async_stop()
     await data.discovery.async_stop()
     await data.engine.async_shutdown()
