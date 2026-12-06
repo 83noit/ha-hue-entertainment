@@ -72,11 +72,12 @@ async def test_normal_teardown_is_unchanged(restore):
 async def test_caller_cancelled_while_the_drain_task_is_stopping_is_cancelled(restore):
     engine = _engine()
     await engine.async_snapshot_lights()
+    drain = engine._drain_task
     caller = asyncio.create_task(engine.async_restore_lights())
     # One turn: the caller is now waiting, and the teardown with it, for the
     # drain task that was just cancelled.
     await asyncio.sleep(0)
-    assert engine._drain_task is not None and not engine._drain_task.done()
+    assert not drain.done()
     assert restore.started == 0
 
     assert await _cancelled(caller)

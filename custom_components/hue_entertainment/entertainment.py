@@ -559,43 +559,52 @@ class EntertainmentEngine:
             return
         self._active = False
         self._cancel_release()
-        # The rest runs as its own task, started here and now (so everything
-        # up to its first wait still happens before this method yields), and
-        # shielded: whoever is waiting for it may be cancelled — a watchdog
-        # stopped by an unload, an input being shut down — without the
-        # teardown stopping half-way and the lights staying as the stream
-        # left them. Once begun it always runs to its (bounded) end.
+        # Everything that belongs to the session that is ending is taken off
+        # the engine here, before the first wait. A new session may start
+        # while the old drain loop is still winding down: it must find no
+        # drain loop (and start its own), no leftover snapshot, and the
+        # restore target already in `_restoring`, so that its own "before" is
+        # the real one and not the stream's colours.
+        drain = self._drain_task
+        if drain is not None and not drain.done():
+            drain.cancel()
+        else:
+            drain = None
+        self._drain_task = None
+        self._drain_running = False
+        saved = self._saved_states
+        self._saved_states = None
+        if saved:
+            self._restoring = saved
+        self.reset_stats()
+        self._notify()
+        # The rest runs as its own task, started here and now, and shielded:
+        # whoever is waiting for it may be cancelled — a watchdog stopped by
+        # an unload, an input being shut down — without the teardown stopping
+        # half-way and the lights staying as the stream left them. Once begun
+        # it always runs to its (bounded) end.
         self._teardown_task = asyncio.Task(
-            self._async_teardown(), loop=asyncio.get_running_loop(), eager_start=True
+            self._async_teardown(drain, saved),
+            loop=asyncio.get_running_loop(),
+            eager_start=True,
         )
         await asyncio.shield(self._teardown_task)
 
-    async def _async_teardown(self) -> None:
-        """End of a session: stop the drain loop, then put the lights back."""
-        if self._drain_task is not None and not self._drain_task.done():
-            self._drain_task.cancel()
+    async def _async_teardown(
+        self, drain: asyncio.Task[None] | None, saved: list[State] | None
+    ) -> None:
+        """End of a session: wait for its drain loop to stop, then put the lights back."""
+        if drain is not None:
             try:
-                await self._drain_task
+                await drain
             except asyncio.CancelledError:
-                # The drain task's own cancellation, asked for just above.
+                # The drain task's own cancellation, asked for by the caller.
                 # Not this task's: that one has to get through.
                 current = asyncio.current_task()
                 if current is not None and current.cancelling():
-                    self._drain_running = False
+                    if self._restoring is saved:
+                        self._restoring = None
                     raise
-            finally:
-                self._drain_task = None
-        # The drain loop's own `finally` resets this on every exit — except
-        # when the task was cancelled before its first step ever ran (session
-        # ended in the same event-loop turn it started), in which case the
-        # coroutine body never executes at all. Reset it here too, or
-        # _ensure_drain_task would refuse to start a fresh loop for the next
-        # classic command and the sensor would report "classic" forever.
-        self._drain_running = False
-        self._notify()
-        saved = self._saved_states
-        self._saved_states = None
-        self.reset_stats()
         if saved:
             self._restoring = saved
             try:
@@ -798,7 +807,11 @@ class EntertainmentEngine:
             # leave _drain_running stuck True forever: no task, nothing to
             # cancel it, and _ensure_drain_task's guard would then refuse to
             # ever start a fresh one for a later classic command.
-            self._drain_running = False
+            # Only while this is still the engine's drain loop, though: a
+            # loop detached by a session teardown may unwind after the next
+            # session has started its own.
+            if self._drain_task is None or self._drain_task is asyncio.current_task():
+                self._drain_running = False
             self._notify()
 
     async def _drain_until_idle_or_cancelled(
