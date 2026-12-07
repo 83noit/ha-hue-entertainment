@@ -714,3 +714,46 @@ async def test_config_flow_pairing_survives_a_mistyped_address_afterwards(
     result = await _configure(hass, result, {CONF_TV_HOST: "127.0.0.1"})
     assert result["step_id"] == "tv_position"
     assert tv.count("pair/request") == 1
+
+
+async def test_shutdown_job_restores_the_lights_and_the_poller_starts_no_new_session(
+    hass: HomeAssistant, tv
+) -> None:
+    """Home Assistant stopping: its shutdown jobs run before the lights' integration goes."""
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP  # noqa: PLC0415
+
+    turn_on = async_mock_service(hass, "light", "turn_on")
+    jobs = []
+    add_job = hass.async_add_shutdown_job
+
+    def note(job, *args):
+        jobs.append(job)
+        return add_job(job, *args)
+
+    with (
+        patch(
+            "custom_components.hue_entertainment.entertainment.async_reproduce_state", AsyncMock()
+        ) as reproduce,
+        patch.object(hass, "async_add_shutdown_job", side_effect=note),
+    ):
+        entry = await setup(hass, tv_entry(tv))
+        _, status = sensors(hass, entry)
+        show(tv, RED)
+        await until(lambda: hass.states.get(status).state == "streaming")
+        await until(lambda: len(turn_on) >= 2)
+
+        (job,) = jobs
+        await job.target()  # stage 1 of Home Assistant's stop
+
+        reproduce.assert_awaited_once()
+        assert entry.runtime_data.poller_task is None
+        assert not entry.runtime_data.engine.is_active
+        polls, sent = tv.count("ambilight/measured"), len(turn_on)
+        await asyncio.sleep(0.2)  # the TV still shows colours
+        assert tv.count("ambilight/measured") == polls
+        assert len(turn_on) == sent
+        assert hass.states.get(status).state == "idle"
+
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)  # stage 2
+        await hass.async_block_till_done()
+        reproduce.assert_awaited_once()  # not a second time
