@@ -281,6 +281,11 @@ class EntertainmentEngine:
         # the latest of them — see async_restore_lights.
         self._teardowns: set[asyncio.Task[None]] = set()
         self._teardown_task: asyncio.Task[None] | None = None
+        # Set by async_shutdown(): from then on no input is taken (frames,
+        # classic commands, a session start). Home Assistant shuts this
+        # engine down before it stops the servers, so the TV may go on
+        # streaming for a moment, and must not undo the restore.
+        self._closed: bool = False
         self._drain_task: asyncio.Task | None = None
         # True for as long as the drain loop is doing work — set synchronously
         # when the task is created, cleared in the loop's own `finally` (which
@@ -337,6 +342,8 @@ class EntertainmentEngine:
         colour.  There is no throttle here — the adaptive drain loop controls
         how fast commands actually reach the Zigbee radio.
         """
+        if self._closed:
+            return
         parsed = parse_huestream_frame(data)
         if parsed is None:
             return
@@ -366,6 +373,8 @@ class EntertainmentEngine:
         ``channels`` are keyed by the mapping's ``channel_id`` (the 1-based
         light id), whatever the input's own addressing is.
         """
+        if self._closed:
+            return
         now = time.monotonic()
         if not self._release_forcing:
             # Update last_frame_time on every valid frame so the watchdog can
@@ -533,6 +542,9 @@ class EntertainmentEngine:
 
     async def async_snapshot_lights(self) -> None:
         """Snapshot current light states so they can be restored after entertainment."""
+        if self._closed:
+            _LOGGER.debug("Session start ignored: the engine has been shut down")
+            return
         if self._releasing:
             # A new session starting while we were waiting for the old one to
             # end (or force it) IS that resolution — the TV showing up again
@@ -642,7 +654,13 @@ class EntertainmentEngine:
         itself. It also drops a pending pause or release, whose timers would
         otherwise outlive the engine. A teardown that failed has said so in
         the log; it does not make this raise.
+
+        It is final: once called, frames, classic commands and session
+        starts are ignored, so that an input still running cannot drive the
+        lights again. Calling it a second time is harmless and waits for
+        whatever the first call left running.
         """
+        self._closed = True
         self._cancel_pause()
         self._cancel_release()
         drain = None
@@ -1061,6 +1079,8 @@ class EntertainmentEngine:
         ``xy`` and ``bri`` as separate requests) and drained at Zigbee pace.
         No snapshot/restore: like a real bridge, the lights just follow.
         """
+        if self._closed:
+            return
         if self._suppressed:
             # Paused or releasing: drop it, don't queue it. Classic mode is a
             # continuous stream of updates like DTLS frames are — the TV will

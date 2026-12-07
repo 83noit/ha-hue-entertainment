@@ -17,7 +17,7 @@ from homeassistant.components.network import async_get_source_ip
 from homeassistant.components.zeroconf import async_get_async_instance
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP, Platform
-from homeassistant.core import CoreState, Event, HomeAssistant, ServiceCall, callback
+from homeassistant.core import CoreState, Event, HassJob, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import (
     ConfigEntryError,
     ConfigEntryNotReady,
@@ -477,8 +477,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             len(user_store.users),
         )
 
+    async def _async_restore_before_stop() -> None:
+        """Put the lights back while the light integrations are still running.
+
+        A shutdown job: Home Assistant runs these before it fires the stop
+        event. On that event the light integrations go down too (ZHA's radio
+        is gone within a fraction of a second), so a restore started from
+        the stop listener below comes too late. The servers stay up until
+        that listener runs; the engine, once shut down, ignores what they
+        still deliver, and a session start from the TV or the poller.
+        """
+        _cancel_watchdog()
+        await entry.runtime_data.async_stop_poller()
+        await engine.async_shutdown()
+
+    entry.async_on_unload(hass.async_add_shutdown_job(HassJob(_async_restore_before_stop)))
+
     async def _async_stop(event: Event) -> None:
-        """Clean up on HA shutdown."""
+        """Clean up on HA shutdown: stop the servers.
+
+        The lights were put back by the shutdown job above. If that job did
+        not run or was cut short, the engine's shutdown at the end here
+        still tries, for what it is worth by then.
+        """
         _cancel_watchdog()
         await entry.runtime_data.async_stop_poller()
         # Stop the servers first: HA's shutdown budget is short, and if the
