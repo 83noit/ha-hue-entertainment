@@ -21,11 +21,14 @@ marker, the dispatcher ran them in the executor, and the HA-harness tests in
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import struct
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 
 _BASE = Path(__file__).parent.parent / "custom_components" / "hue_entertainment"
 
@@ -141,3 +144,20 @@ def v2_channel(channel_id: int, r: int, g: int, b: int) -> bytes:
 
 # The JointSpace input's module needs nothing from Home Assistant either
 jointspace = _load("hue_entertainment.jointspace", "jointspace.py")
+
+
+@pytest.fixture
+async def no_tasks_left_behind():
+    """End what a hermetic engine test left running (a drain loop, mostly).
+
+    These tests build engines without a Home Assistant to shut them down. The
+    Home Assistant test harness, when installed, fails any test that leaves a
+    task behind, so a test module that starts drain loops uses this fixture
+    (autouse) to end them once the test is over.
+    """
+    yield
+    current = asyncio.current_task()
+    leftover = [task for task in asyncio.all_tasks() if task is not current and not task.done()]
+    for task in leftover:
+        task.cancel()
+    await asyncio.gather(*leftover, return_exceptions=True)

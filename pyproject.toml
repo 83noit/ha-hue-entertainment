@@ -9,3 +9,11 @@ target-version = "py313"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I"]
 ignore = ["E501"]
+
+# Home Assistant 2026.10 validates with probatio and installs it under
+# voluptuous's name at run time. The integration imports voluptuous, which also
+# works on older Home Assistant; to the type checker the two are unrelated, so
+# it is told not to look into voluptuous's own types.
+[[tool.mypy.overrides]]
+module = ["voluptuous", "voluptuous.*"]
+follow_imports = "skip"

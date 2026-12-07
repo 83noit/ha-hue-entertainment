@@ -17,6 +17,7 @@ import pytest
 from tests.engine_harness import (
     EntertainmentEngine,
     LightMapping,
+    no_tasks_left_behind,  # noqa: F401  (fixture)
     scheduled_calls,
     v2_channel,
     v2_header,
@@ -61,6 +62,9 @@ def _make_live_engine(channels: int = 2, notify=None):
     hass.states.get = MagicMock(return_value=MagicMock(state="on"))
     mappings = [LightMapping(channel_id=i, entity_id=f"light.test_{i}") for i in range(channels)]
     return EntertainmentEngine(hass, mappings, notify=notify), hass
+
+
+pytestmark = pytest.mark.usefixtures("no_tasks_left_behind")
 
 
 @pytest.fixture(autouse=True)

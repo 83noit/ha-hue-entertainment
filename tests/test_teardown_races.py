@@ -14,7 +14,12 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from tests.engine_harness import EntertainmentEngine, LightMapping, scheduled_calls
+from tests.engine_harness import (
+    EntertainmentEngine,
+    LightMapping,
+    no_tasks_left_behind,  # noqa: F401  (fixture)
+    scheduled_calls,
+)
 from tests.engine_harness import const as _const
 from tests.engine_harness import ent as _ent
 
@@ -67,6 +72,9 @@ def restores(monkeypatch) -> Restores:
     fake = Restores()
     monkeypatch.setattr(_ent, "async_reproduce_state", fake)
     return fake
+
+
+pytestmark = pytest.mark.usefixtures("no_tasks_left_behind")
 
 
 @pytest.fixture(autouse=True)
