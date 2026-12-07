@@ -24,5 +24,5 @@
     "dtls-psk==0.2.0b1",
     "ha-philipsjs>=3.2.2"
   ],
-  "version": "0.5.0"
+  "version": "0.5.1b1"
 }
