@@ -44,6 +44,11 @@ The integration:
 5. Dispatches colour updates to HA lights via an adaptive drain loop that matches Zigbee throughput
 6. Also follows the TV's "classic" per-light commands (no streaming), at the same Zigbee-safe pace
 
+The DTLS server is a separate package, [`dtls-psk`](https://github.com/83noit/dtls-psk)
+([PyPI](https://pypi.org/project/dtls-psk/)), which grew out of this integration. Home Assistant
+installs it together with the integration; it runs on the host's OpenSSL 3 (`libssl`), which
+Home Assistant OS and the official container image include.
+
 ## Features
 
 - **Zero-config pairing** — config flow walks you through light selection and TV pairing
@@ -116,7 +121,8 @@ first test: [docs/jointspace.md](docs/jointspace.md).
 ### Manual
 
 1. Copy `custom_components/hue_entertainment/` into your HA config directory
-2. Restart Home Assistant
+2. Restart Home Assistant (it installs the integration's Python requirements, `dtls-psk` among
+   them, the first time the integration is set up)
 
 ## Setup
 
@@ -176,8 +182,13 @@ This pacing only covers the bridge's own traffic — it has no visibility into c
 ## Troubleshooting
 
 **TV doesn't find the bridge**
-- If the integration card says *Failed to set up* / *Retrying*, port 80 is taken on the HA host —
-  see [Port conflicts](#port-conflicts). `curl http://<HA_IP>/api/nouser/config` must return the bridge JSON.
+- If the integration card says *Failed to set up* / *Retrying*, port 80 (TCP) or port 2100 (UDP)
+  is taken on the HA host; the reason shown on the card and in the log (`Cannot bind Hue bridge
+  ports`) names both and the error. For port 80 see [Port conflicts](#port-conflicts).
+  `curl http://<HA_IP>/api/nouser/config` must return the bridge JSON.
+- If the card says *Failed to set up* with a message about OpenSSL 3 (`libssl`), the host has no
+  OpenSSL 3 library that the DTLS server can load. That does not happen on Home Assistant OS or
+  the official container image.
 - Verify mDNS works across VLANs if the TV is on a separate network segment
 - Check HA logs for mDNS registration errors
 
@@ -190,11 +201,17 @@ This pacing only covers the bridge's own traffic — it has no visibility into c
 **Lights don't change colour**
 - Confirm the selected lights are ZHA colour-capable entities (`color_mode: xy` or `hs`)
 - Check port 2100 (UDP) is reachable from the TV: `nc -u <HA_IP> 2100`
-- Enable debug logging:
+- Look for `DTLS handshake with <TV address> failed: …` warnings in the log (logger
+  `dtls_psk`). The TV reached port 2100 but was not let in: typically it is still using
+  a pairing the bridge no longer knows (remove the bridge on the TV and pair again). A handshake
+  is given up after 5 seconds; repeated failures are reported at most once every 10 seconds.
+- Enable debug logging. The DTLS server is the [`dtls-psk`](https://github.com/83noit/dtls-psk)
+  package and logs under its own name, so list both:
   ```yaml
   logger:
     logs:
       custom_components.hue_entertainment: debug
+      dtls_psk: debug
   ```
 
 **Colours are behind / out of sync**
