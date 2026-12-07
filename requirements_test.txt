@@ -1,7 +1,7 @@
 # Test/lint toolchain (CI and local venv). Runtime deps come from Home Assistant itself.
 cffi>=1.17
 aiohttp>=3.10
-dtls-psk==0.1.1  # runtime requirement (manifest.json), the DTLS server; needs OpenSSL 3's libssl
+dtls-psk==0.2.0b1  # runtime requirement (manifest.json), the DTLS server; needs OpenSSL 3's libssl
 ha-philipsjs>=3.2.2  # runtime requirement (manifest.json), for the JointSpace input
 zeroconf>=0.132
 pytest>=8
