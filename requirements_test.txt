@@ -8,5 +8,7 @@ pytest>=8
 pytest-asyncio>=0.24
 mypy>=1.11
 ruff>=0.6
-# Home Assistant test harness (pulls in homeassistant at a matching version)
-pytest-homeassistant-custom-component
+# Home Assistant test harness (pulls in homeassistant at a matching version). The lower bound is
+# the first release for Python 3.14 (homeassistant 2026.10): without one, a resolver that has
+# already picked newer versions of the tools above walks the harness back to an old release.
+pytest-homeassistant-custom-component>=0.13.375

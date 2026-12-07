@@ -108,8 +108,10 @@ just not applied.
 ## First test on a real TV
 
 What is not known yet, and how to find out. Run the test script first. It
-needs a checkout of this repository and a Python environment with its test
-requirements (`pip install -r requirements_test.txt`):
+needs a checkout of this repository and a Python 3.14 environment with its
+test requirements (`pip install uv`, then
+`uv pip install -r requirements_test.txt`; plain `pip` can take very long to
+work out the versions):
 
 ```
 python tests/manual_jointspace.py TV_ADDRESS

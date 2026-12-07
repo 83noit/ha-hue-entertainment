@@ -12,10 +12,18 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.13"
-          cache: pip
+          # The Python of current Home Assistant; its test harness needs it
+          python-version: "3.14"
       - name: Install test dependencies
-        run: pip install -r requirements_test.txt
+        # With uv, as Home Assistant does: pip's resolver can spend an hour
+        # walking back through releases of the harness and of Home Assistant
+        run: |
+          pip install uv
+          uv pip install --system -r requirements_test.txt
+      - name: Versions under test
+        run: |
+          python --version
+          uv pip list --system | grep -i -E "^(homeassistant|pytest-homeassistant-custom-component|dtls-psk|ha-philipsjs) "
       - name: Ruff
         run: |
           ruff check .
