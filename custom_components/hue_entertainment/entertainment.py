@@ -587,14 +587,7 @@ class EntertainmentEngine:
         # drain loop (and start its own), no leftover snapshot, and the
         # restore target already in `_restoring`, so that its own "before" is
         # the real one and not the stream's colours.
-        drain = self._drain_task
-        if drain is not None and not drain.done():
-            drain.cancel()
-        else:
-            drain = None
-        self._drain_task = None
-        self._drain_token = None  # tells that loop to stop, should the cancel get lost
-        self._drain_running = False
+        drain = self._detach_drain_loop()
         saved = self._saved_states
         self._saved_states = None
         token = None
@@ -620,6 +613,22 @@ class EntertainmentEngine:
         self._teardown_task.add_done_callback(_log_teardown_failure)
         await asyncio.shield(self._teardown_task)
 
+    def _detach_drain_loop(self) -> asyncio.Task[None] | None:
+        """Take the drain loop off the engine and tell it to stop.
+
+        Returns the task if it is still running, for the caller to wait for
+        (within bounds: _async_drain_stopped).
+        """
+        drain = self._drain_task
+        if drain is not None and not drain.done():
+            drain.cancel()
+        else:
+            drain = None
+        self._drain_task = None
+        self._drain_token = None  # tells that loop to stop, should the cancel get lost
+        self._drain_running = False
+        return drain
+
     async def async_shutdown(self) -> None:
         """End everything for good: unload and Home Assistant stopping.
 
@@ -631,12 +640,27 @@ class EntertainmentEngine:
         """
         self._cancel_pause()
         self._cancel_release()
+        drain = None
+        if not self._active:
+            # No session does not mean no drain loop: in classic mode (the TV
+            # driving the lights over REST) one runs without a session, and
+            # the end of a session is the only other place that stops it.
+            # What is still queued is dropped with it: nothing is sent once
+            # this returns, bar a command already in flight whose handler
+            # ignores cancellation.
+            was_running = self._drain_running
+            drain = self._detach_drain_loop()
+            self._reset_mappings()
+            if was_running:
+                self._notify()
         try:
             await self.async_restore_lights()
         except Exception:  # noqa: BLE001 — logged by the teardown itself
             _LOGGER.debug("Teardown failed during shutdown", exc_info=True)
         while pending := {task for task in self._teardowns if not task.done()}:
             await asyncio.wait(pending)
+        if drain is not None:
+            await self._async_drain_stopped(drain)
 
     async def _async_teardown(
         self, drain: asyncio.Task[None] | None, saved: list[State] | None, token: object

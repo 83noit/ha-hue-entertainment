@@ -451,10 +451,10 @@ class TestShutdown:
         engine.handle_light_command(1, {"on": True, "bri": 200})
         await engine.async_pause(30)
         (timer,) = scheduled_calls
+        drain = engine._drain_task
         await engine.async_shutdown()
         assert timer.cancelled
-        engine._drain_task.cancel()
-        await asyncio.gather(engine._drain_task, return_exceptions=True)
+        assert drain.done() and engine._drain_task is None  # the classic loop went with it
 
     async def test_does_not_raise_when_a_teardown_failed(self, restores, monkeypatch, caplog):
         engine, _ = _engine({"light.a": BEFORE})
