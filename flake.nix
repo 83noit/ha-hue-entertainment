@@ -10,25 +10,31 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
-        python = pkgs.python313;
-        pythonPkgs = python.pkgs;
+        # One environment, so that the shell sets no PYTHONPATH: packages
+        # listed on their own would put theirs ahead of a virtualenv's.
+        python = pkgs.python314.withPackages (ps: [
+          ps.cffi
+          ps.pytest
+          ps.pytest-asyncio
+          ps.aiohttp
+          ps.zeroconf
+          ps.mypy
+        ]);
       in
       {
         devShells.default = pkgs.mkShell {
           packages = [
             python
-            pythonPkgs.cffi
-            pythonPkgs.pytest
-            pythonPkgs.pytest-asyncio
-            pythonPkgs.aiohttp
-            pythonPkgs.zeroconf
-            pythonPkgs.mypy
             pkgs.openssl
             pkgs.ruff
             pkgs.pre-commit
+            pkgs.uv
           ];
 
           shellHook = ''
+            # pre-commit's own Python packages end up on PYTHONPATH and would
+            # shadow those of this project's virtualenv; nothing here needs it.
+            unset PYTHONPATH
             export LD_LIBRARY_PATH="${pkgs.openssl.out}/lib:$LD_LIBRARY_PATH"
             export DYLD_LIBRARY_PATH="${pkgs.openssl.out}/lib:$DYLD_LIBRARY_PATH"
             echo "Hue Entertainment dev shell"
