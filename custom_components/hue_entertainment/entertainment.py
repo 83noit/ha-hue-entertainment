@@ -983,6 +983,14 @@ class EntertainmentEngine:
                     mapping.explicit_transition = False
                     if data is None:
                         continue
+                    if not explicit and not self._active:
+                        # A stream colour with no session to belong to: a
+                        # frame that was still on its way when the session
+                        # ended (frames reach the engine a loop turn after
+                        # they are received), or one sent without a session.
+                        # Only classic commands are sent outside a session;
+                        # this one is dropped, not kept for later.
+                        continue
                     if not self._light_available(mapping):
                         continue
                     sent_any = True
@@ -1087,6 +1095,11 @@ class EntertainmentEngine:
         """
         mapping = self._mappings.get(channel.channel_id)
         if not mapping:
+            return
+        if not self._active and mapping.dirty and mapping.explicit_transition:
+            # No session, and a classic command is waiting in this slot: a
+            # stray frame must not take its place (see the drain loop, which
+            # sends no stream colour outside a session).
             return
 
         if color_space == COLOR_SPACE_XY:
