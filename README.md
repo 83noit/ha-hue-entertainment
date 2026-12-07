@@ -20,6 +20,7 @@ flowchart TD
         subgraph Integration["Hue Entertainment Bridge"]
             API["Hue API\n:80 HTTP — standalone,\nor on HA's own server"]
             DTLS["DTLS Server\n:2100 UDP"]
+            JS["JointSpace poller\n(experimental, no port)"]
             Engine["Entertainment Engine\nframe parser · throttle · coalesce"]
         end
         ZHA["ZHA"]
@@ -30,6 +31,8 @@ flowchart TD
     TV -->|"mDNS discovery + pairing"| API
     TV -->|"HueStream frames @ 25 fps"| DTLS
     DTLS --> Engine
+    TV -.->|"Ambilight colours, polled @ 4 Hz\n(JointSpace: instead of the bridge, per entry)"| JS
+    JS -.-> Engine
     Engine -->|"light.turn_on · adaptive rate"| ZHA
     ZHA -->|Zigbee| Lights
 ```
@@ -43,6 +46,9 @@ The integration:
 4. Parses HueStream frames (v1 XY and RGB, v2 RGB)
 5. Dispatches colour updates to HA lights via an adaptive drain loop that matches Zigbee throughput
 6. Also follows the TV's "classic" per-light commands (no streaming), at the same Zigbee-safe pace
+7. Or, for Philips TVs without the Ambilight+hue menu, polls the TV's own JointSpace API for its
+   Ambilight colours instead of emulating a bridge, and feeds them to the same engine
+   ([experimental](#philips-tvs-without-ambilighthue-experimental))
 
 The DTLS server is a separate package, [`dtls-psk`](https://github.com/83noit/dtls-psk)
 ([PyPI](https://pypi.org/project/dtls-psk/)), which grew out of this integration. Home Assistant
@@ -61,6 +67,7 @@ Home Assistant OS and the official container image include.
 - **Resilient** — options apply without a restart, unavailable lights are skipped, bind failures are reported cleanly
 - **Diagnostics** — downloadable diagnostics (credentials redacted) and a bridge device grouping the entities
 - **Pause / release** — services your automations call to coordinate Zigbee airtime, or a lighting sweep, with the bridge
+- **JointSpace source (experimental)** — for Philips TVs without the Ambilight+hue menu, Home Assistant polls the TV's Ambilight colours itself; no bridge emulation, no ports ([details](#philips-tvs-without-ambilighthue-experimental))
 
 ## Pause, resume, release
 
@@ -89,7 +96,9 @@ Two entities under the bridge device show what's going on: **Ambilight active** 
 driving the lights right now: off when no session is running, and also while paused or
 releasing) and a diagnostic **Status** sensor (`idle` / `streaming` / `classic` / `paused` /
 `releasing`). Full contract, examples and edge cases:
-[docs/pause-release.md](docs/pause-release.md).
+[docs/pause-release.md](docs/pause-release.md). With the JointSpace source, `release` cannot ask
+the TV to stop, so the integration holds back until the session would have ended anyway; see
+[docs/jointspace.md](docs/jointspace.md#pause-and-release).
 
 ## Philips TVs without Ambilight+hue (experimental)
 
@@ -176,7 +185,7 @@ This pacing only covers the bridge's own traffic — it has no visibility into c
 ## Tested with
 
 - Philips 55OLED806/12 (Ambilight, v1 XY frames at 25 fps)
-- Home Assistant OS 2026.8 with the frontend on port 80 (Hue API on HA's server) and on 8123 (standalone)
+- Home Assistant OS 2026.8 to 2026.12 with the frontend on port 80 (Hue API on HA's server) and on 8123 (standalone)
 - SLZB-06Mg24 Zigbee coordinator (TCP, via ZHA)
 - Various Zigbee colour bulbs
 

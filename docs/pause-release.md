@@ -16,6 +16,11 @@ All three act on every loaded bridge (in practice, the one). They raise a
 `ServiceValidationError` if the integration is not loaded, so a calling
 automation sees an error rather than a silent no-op.
 
+With the experimental JointSpace source there is no TV to ask: `release`
+holds the integration back until the session would have ended anyway (60
+seconds of black, or 10 seconds without an answer from the TV). See
+[jointspace.md](jointspace.md#pause-and-release).
+
 ## Example: a house-off sweep that stays off
 
 ```yaml
