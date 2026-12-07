@@ -285,6 +285,13 @@ class EntertainmentEngine:
         # would find done()==False and be silently dropped with no new task
         # started. See _ensure_drain_task / _drain_loop.
         self._drain_running: bool = False
+        # What marks a drain loop as the engine's current one. Each loop is
+        # started with a token of its own and checks at every turn that it
+        # still holds the current one; the end of a session clears it. A loop
+        # whose cancellation was swallowed on the way (by a light service
+        # handler) finds out that way and stops — see
+        # _drain_until_idle_or_cancelled.
+        self._drain_token: object | None = None
         self._wake = asyncio.Event()  # set whenever a slot becomes dirty
 
         # --- pause() / release() state — see README "Pause, resume, release"
@@ -513,7 +520,9 @@ class EntertainmentEngine:
 
     def _ensure_drain_task(self) -> None:
         if not self._drain_running:
-            self._drain_task = self._hass.async_create_task(self._drain_loop())
+            # The token first: the task may start running as it is created.
+            token = self._drain_token = object()
+            self._drain_task = self._hass.async_create_task(self._drain_loop(token))
             self._drain_running = True
             self._notify()
 
@@ -584,6 +593,7 @@ class EntertainmentEngine:
         else:
             drain = None
         self._drain_task = None
+        self._drain_token = None  # tells that loop to stop, should the cancel get lost
         self._drain_running = False
         saved = self._saved_states
         self._saved_states = None
@@ -712,6 +722,8 @@ class EntertainmentEngine:
         # and with it every later teardown, unload and shutdown included.
         done, _ = await asyncio.wait({drain}, timeout=DRAIN_STOP_TIMEOUT)
         if not done:
+            # It no longer holds the drain token, so it sends nothing more:
+            # what it is stuck in is the one command it had in flight.
             _LOGGER.error(
                 "The light command loop did not stop within %.0f s; "
                 "restoring the lights without waiting for it",
@@ -885,7 +897,7 @@ class EntertainmentEngine:
         self._release_forcing = True
         self._notify()
 
-    async def _drain_loop(self) -> None:
+    async def _drain_loop(self, token: object) -> None:
         """Adaptive round-robin: send the freshest colour per light, one at a time.
 
         Sends one blocking service call, waits for ZHA to complete, then moves
@@ -895,7 +907,7 @@ class EntertainmentEngine:
         mappings = list(self._mappings.values())
         idle_since: float | None = None
         try:
-            await self._drain_until_idle_or_cancelled(mappings, idle_since)
+            await self._drain_until_idle_or_cancelled(mappings, idle_since, token)
         finally:
             # Runs on every exit — the clean idle-timeout return, a
             # cancellation, or any other exception escaping the loop below.
@@ -911,10 +923,29 @@ class EntertainmentEngine:
             self._notify()
 
     async def _drain_until_idle_or_cancelled(
-        self, mappings: list[LightMapping], idle_since: float | None
+        self, mappings: list[LightMapping], idle_since: float | None, token: object
     ) -> None:
+        """Run the loop until idle (classic mode), cancelled or superseded.
+
+        Cancellation is how a session's end stops this loop, but it is
+        delivered into whatever the loop is awaiting, and a light service
+        handler that swallows it makes the call return as if nothing had
+        happened. So the loop does not rely on it: before it touches anything
+        shared (the wake event, a light's slot) and after every wait, it
+        checks that it still holds the engine's drain token, and returns if
+        not. A swallowed cancellation therefore costs at most the command
+        that was in flight; the slots and the wake event are by then the
+        next loop's, and are left alone.
+
+        What this cannot bound: a service call that swallows the cancellation
+        and then never returns. The loop stays parked in that one call (the
+        teardown stops waiting for it after DRAIN_STOP_TIMEOUT and says so);
+        it sends nothing more, and ends if the call ever returns.
+        """
         try:
             while True:
+                if self._drain_token is not token:
+                    return
                 self._wake.clear()
                 sent_any = False
                 for mapping in mappings:
@@ -949,6 +980,11 @@ class EntertainmentEngine:
                         await self._hass.services.async_call("light", service, data, blocking=True)
                     except Exception:  # noqa: BLE001
                         _LOGGER.debug("Failed to update %s", mapping.entity_id, exc_info=True)
+                    if self._drain_token is not token:
+                        # Stopped or replaced while that call was under way,
+                        # and the cancellation did not get through.
+                        _LOGGER.debug("Superseded light command loop stopping")
+                        return
                 if sent_any:
                     idle_since = None
                     continue
