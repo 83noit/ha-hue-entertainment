@@ -510,13 +510,17 @@ class EntertainmentEngine:
                 self._total_frames_received,
                 self._total_commands_sent,
             )
+        self._reset_counters()
+        self._reset_mappings()
+
+    def _reset_counters(self) -> None:
+        """Zero the session totals and the 5-second rate window."""
         self._total_frames_received = 0
         self._total_commands_sent = 0
         self._window_received = 0
         self._window_commands = 0
         self._fps_time = time.monotonic()
         self._first_frame_logged = False
-        self._reset_mappings()
 
     def _reset_mappings(self) -> None:
         """Forget per-light send state so the next session starts from scratch.
@@ -571,6 +575,9 @@ class EntertainmentEngine:
             ]
         self._saved_states = states
         self._reset_mappings()
+        # The session's totals start here: the drain loop also counts classic
+        # commands, and those sent before the session are not part of it.
+        self._reset_counters()
         self._active = True
         self.last_frame_time = time.monotonic()
         self._notify()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import struct
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -982,6 +983,22 @@ class TestDrainLoop:
         entities = [c.args[2]["entity_id"] for c in hass.services.async_call.await_args_list]
         assert entities == ["light.test_1"]
         assert caplog.text.count("light.test_0 is unavailable") == 1
+
+    @pytest.mark.asyncio
+    async def test_classic_commands_before_a_session_are_not_counted_in_it(self, caplog):
+        engine, hass = _make_live_engine(channels=1)
+        engine.handle_light_command(0, {"on": True})
+        await asyncio.sleep(0.05)
+        assert hass.services.async_call.await_count == 1  # a classic command, counted
+        await engine.async_snapshot_lights()
+        assert engine.stats["session_commands_sent"] == 0
+        engine.handle_frame(_v2_header() + _v2_channel(0, 1000, 2000, 3000))
+        await asyncio.sleep(0.05)
+        assert engine.stats["session_frames_received"] == 1
+        assert engine.stats["session_commands_sent"] == 1
+        caplog.set_level(logging.INFO)
+        await engine.async_restore_lights()
+        assert "1 frames received, 1 commands sent to lights" in caplog.text
 
     @pytest.mark.asyncio
     async def test_stream_frames_get_dynamic_transition(self):
