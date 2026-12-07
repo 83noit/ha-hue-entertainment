@@ -114,6 +114,14 @@ A new session starting while a release is still pending (the TV reconnects)
 *is* the release resolving — treated as the old session ending and a fresh
 one beginning, with a fresh snapshot, not as "already active".
 
+**The TV does not start again by itself after a release.** Observed on a
+Philips Ambilight TV on 2026-12-07 (other models or firmware may differ):
+once the bridge had ended the session, the TV did not notice. It kept
+Ambilight+Hue switched on and went on asking the bridge for its lights every
+few seconds, without streaming. A new session only started after
+Ambilight+Hue was switched off and on again at the TV. So after a `release`,
+expect the lights to stay out of the TV's hands until someone does that.
+
 **Classic mode** (the TV drives the bulbs over plain REST, no stream) has no
 session to tear down, so the grace period is the whole guarantee: commands
 are dropped for `seconds`, then the next one drives the lights again.

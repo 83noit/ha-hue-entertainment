@@ -86,8 +86,9 @@ for the Zigbee radio:
 ```
 
 Two entities under the bridge device show what's going on: **Ambilight active** (is the bridge
-driving the lights right now) and a diagnostic **Status** sensor (`idle` / `streaming` /
-`classic` / `paused` / `releasing`). Full contract, examples and edge cases:
+driving the lights right now: off when no session is running, and also while paused or
+releasing) and a diagnostic **Status** sensor (`idle` / `streaming` / `classic` / `paused` /
+`releasing`). Full contract, examples and edge cases:
 [docs/pause-release.md](docs/pause-release.md).
 
 ## Philips TVs without Ambilight+hue (experimental)
@@ -213,6 +214,10 @@ This pacing only covers the bridge's own traffic — it has no visibility into c
       custom_components.hue_entertainment: debug
       dtls_psk: debug
   ```
+  Up to v0.3.4 the DTLS server logged as `custom_components.hue_entertainment.dtls_psk.server`.
+  If your configuration sets a level for that name, change it to `dtls_psk`: the old name no
+  longer matches anything, and with a default level of `warning` the server's lines (started,
+  handshake complete, session ended) are hidden.
 
 **Colours are behind / out of sync**
 - This is normal for Zigbee — the adaptive drain loop minimises lag but Zigbee throughput is the hard limit (~1.5 updates/light/second with 4 lights)
