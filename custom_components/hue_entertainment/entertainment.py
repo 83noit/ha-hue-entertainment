@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
-import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -190,38 +189,31 @@ class FrameMailbox:
     however many frames arrive in a row, one is parsed, a loop turn later.
 
     It does not keep callbacks from queueing up on a stalled loop: that
-    happens before ``put`` is called. ``put`` itself is safe to call from
-    any thread.
+    happens before ``put`` is called. ``put`` must be called on the event
+    loop, as dtls-psk calls its frame callback (from 0.2.0 it has no thread
+    of its own).
     """
 
     def __init__(self, loop: asyncio.AbstractEventLoop, handler: Callable[[bytes], None]) -> None:
         self._loop = loop
         self._handler = handler
-        self._lock = threading.Lock()
         self._latest: bytes | None = None
         self._scheduled = False
         self.coalesced = 0  # frames superseded before the loop got to them
 
     def put(self, frame: bytes) -> None:
-        """Store the freshest frame and schedule one delivery (thread-safe)."""
-        with self._lock:
-            if self._latest is not None:
-                self.coalesced += 1
-            self._latest = frame
-            if self._scheduled:
-                return
-            self._scheduled = True
-        try:
-            self._loop.call_soon_threadsafe(self._deliver)
-        except RuntimeError:  # event loop closed (HA shutting down)
-            with self._lock:
-                self._scheduled = False
+        """Store the freshest frame and schedule one delivery (on the event loop)."""
+        if self._latest is not None:
+            self.coalesced += 1
+        self._latest = frame
+        if self._scheduled:
+            return
+        self._scheduled = True
+        self._loop.call_soon(self._deliver)
 
     def _deliver(self) -> None:
-        with self._lock:
-            frame = self._latest
-            self._latest = None
-            self._scheduled = False
+        frame, self._latest = self._latest, None
+        self._scheduled = False
         if frame is not None:
             self._handler(frame)
 

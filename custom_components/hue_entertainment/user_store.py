@@ -12,8 +12,9 @@ _LOGGER = logging.getLogger(__name__)
 class UserStore:
     """Paired users (username → clientkey/devicetype).
 
-    Reads happen from the DTLS server thread (PSK lookup during the handshake)
-    while writes happen on the event loop (pairing), hence the lock.  Without
+    Reads happen from dtls-psk's handshake worker threads (PSK lookup during
+    the handshake) while writes happen on the event loop (pairing), hence the
+    lock.  Without
     ``ha_store`` the store is in-memory only — used by the pairing step of the
     config flow, whose users are copied into the entry.
     """

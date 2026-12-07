@@ -503,8 +503,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         _cancel_watchdog()
         await entry.runtime_data.async_stop_poller()
         # Stop the servers first: HA's shutdown budget is short, and if the
-        # light restore (transition) gets cut off the DTLS thread must not
-        # outlive the event loop.
+        # light restore (transition) gets cut off, the ports must already be
+        # released and no new session able to start.
         if dtls_server is not None:
             await dtls_server.async_stop()
         await api_server.async_stop()

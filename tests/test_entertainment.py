@@ -815,7 +815,7 @@ class TestResetStats:
 
 
 # ---------------------------------------------------------------------------
-# FrameMailbox — single-slot hand-off from the DTLS thread
+# FrameMailbox — single-slot coalescing of frames on the event loop
 # ---------------------------------------------------------------------------
 
 FrameMailbox = _ent.FrameMailbox
@@ -830,14 +830,14 @@ class TestFrameMailbox:
         box.put(b"one")
         box.put(b"two")
         box.put(b"three")
-        assert loop.call_soon_threadsafe.call_count == 1
+        assert loop.call_soon.call_count == 1
         assert box.coalesced == 2
         # Simulate the loop running the scheduled callback
-        loop.call_soon_threadsafe.call_args[0][0]()
+        loop.call_soon.call_args[0][0]()
         assert handled == [b"three"]
         # Slot is free again: next frame schedules a new callback
         box.put(b"four")
-        assert loop.call_soon_threadsafe.call_count == 2
+        assert loop.call_soon.call_count == 2
 
     @pytest.mark.asyncio
     async def test_delivers_on_a_real_loop(self):
@@ -850,9 +850,11 @@ class TestFrameMailbox:
             got.set()
 
         box = FrameMailbox(loop, handler)
-        await loop.run_in_executor(None, box.put, b"frame")
+        box.put(b"one")
+        box.put(b"two")
+        assert frames == []  # delivered a loop turn later, not inside put
         await asyncio.wait_for(got.wait(), 1)
-        assert frames == [b"frame"]
+        assert frames == [b"two"]
 
 
 # ---------------------------------------------------------------------------
