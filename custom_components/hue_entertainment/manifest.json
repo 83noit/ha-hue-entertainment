@@ -21,8 +21,8 @@
     "dtls_psk"
   ],
   "requirements": [
-    "dtls-psk==0.2.0b1",
+    "dtls-psk==0.2.0",
     "ha-philipsjs>=3.2.2"
   ],
-  "version": "0.5.1b1"
+  "version": "0.5.1"
 }
