@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import voluptuous as vol
+from dtls_psk import DTLSPSKServer, OpenSSLUnavailable, load_libssl
 from homeassistant.components.network import async_get_source_ip
 from homeassistant.components.zeroconf import async_get_async_instance
 from homeassistant.config_entries import ConfigEntry
@@ -55,7 +56,6 @@ from .const import (
     SIGNAL_ENTERTAINMENT_CHANGED,
 )
 from .discovery import HueBridgeDiscovery
-from .dtls_psk import DTLSPSKServer, OpenSSLUnavailable, load_libssl
 from .entertainment import EntertainmentEngine, FrameMailbox, LightMapping
 from .ha_http import async_get_http_host, resolve_use_ha_http
 from .hue_api import HueAPIServer
@@ -281,10 +281,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             return None
         return bytes.fromhex(hex_key)
 
-    # DTLS logs under custom_components.hue_entertainment.dtls_psk.server
+    # The DTLS server is the dtls-psk package: it logs under the dtls_psk logger
     # (enable separately for handshake-level debug).
-    # Frames are handed over through a single-slot mailbox (freshest wins) so a
-    # stalled loop never accumulates a backlog of stale frames.
+    # The server delivers frames on the event loop. They go through a
+    # single-slot mailbox (freshest wins), so that of a burst of frames only
+    # the last one is parsed.
     mailbox = FrameMailbox(hass.loop, engine.handle_frame)
 
     @callback
@@ -302,7 +303,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             port=ent_port,
             psk_callback=psk_lookup,
             frame_callback=mailbox.put,
-            loop=None,  # mailbox.put is thread-safe; it schedules onto hass.loop itself
             read_timeout=FRAME_TIMEOUT,
             session_end_callback=_on_dtls_session_end,
         )

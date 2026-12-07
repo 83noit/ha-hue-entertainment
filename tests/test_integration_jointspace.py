@@ -7,6 +7,9 @@ Kept apart from test_integration.py (the bridge input's tests). Needs
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -264,7 +267,7 @@ async def test_tv_absent_at_setup_does_not_fail_the_entry(
 
 async def test_entry_serves_nothing_and_needs_no_libssl(hass: HomeAssistant, tv) -> None:
     """No HTTP or DTLS listener, no mDNS record, and libssl is never loaded."""
-    from custom_components.hue_entertainment.dtls_psk import OpenSSLUnavailable  # noqa: PLC0415
+    from dtls_psk import OpenSSLUnavailable  # noqa: PLC0415
 
     def _no(*_args, **_kwargs):
         raise AssertionError("not for a JointSpace entry")
@@ -273,10 +276,7 @@ async def test_entry_serves_nothing_and_needs_no_libssl(hass: HomeAssistant, tv)
     no_libssl = OpenSSLUnavailable("cannot load libssl.so.3")
     with (
         patch("custom_components.hue_entertainment.load_libssl", side_effect=no_libssl),
-        patch(
-            "custom_components.hue_entertainment.dtls_psk.server.load_libssl",
-            side_effect=no_libssl,
-        ),
+        patch("dtls_psk.server.load_libssl", side_effect=no_libssl),
         patch("custom_components.hue_entertainment.hue_api.HueAPIServer.async_start", _no),
         patch("custom_components.hue_entertainment.hue_api.web.TCPSite", _no),
         patch("custom_components.hue_entertainment.discovery.HueBridgeDiscovery.async_start", _no),
@@ -452,6 +452,38 @@ async def test_bridge_input_stays_the_default_of_the_first_step(hass: HomeAssist
         result["flow_id"], {CONF_LIGHTS: LIGHTS, CONF_INPUT: INPUT_HUESTREAM}
     )
     assert result["step_id"] == "pre_pairing"
+
+
+def test_importing_the_integration_loads_no_libssl() -> None:
+    """The DTLS package is imported with the integration, libssl only by a bridge entry.
+
+    In a fresh interpreter, with every dlopen made to fail: the integration
+    (and with it the dtls_psk package) still imports, so a host without
+    OpenSSL 3 can run a JointSpace entry.
+    """
+    script = (
+        "import cffi\n"
+        "def no_dlopen(*args, **kwargs):\n"
+        "    raise OSError('no library on this host')\n"
+        "cffi.FFI.dlopen = no_dlopen\n"
+        "import custom_components.hue_entertainment as integration\n"
+        "import dtls_psk\n"
+        "assert integration.DTLSPSKServer is dtls_psk.DTLSPSKServer\n"
+        "try:\n"
+        "    dtls_psk.load_libssl()\n"
+        "except dtls_psk.OpenSSLUnavailable:\n"
+        "    print('imported, no libssl')\n"
+    )
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).parent.parent,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "imported, no libssl" in result.stdout
 
 
 async def test_bridge_entry_has_no_poller_and_keeps_its_options_form(hass: HomeAssistant) -> None:

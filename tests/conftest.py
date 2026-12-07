@@ -4,11 +4,9 @@ import sys
 from pathlib import Path
 
 # Repo root on the path so `custom_components.hue_entertainment` imports under a
-# bare `pytest tests/` (CI) as well as `python -m pytest`; custom_components/
-# itself so the protocol tests can import `hue_entertainment.dtls_psk`.
+# bare `pytest tests/` (CI) as well as `python -m pytest`.
 _ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(_ROOT))
-sys.path.insert(0, str(_ROOT / "custom_components"))
 
 
 def free_udp_port() -> int:

@@ -1,16 +1,6 @@
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = [
-    "tests/test_dtls_server.py",
-    "tests/test_entertainment.py",
-    "tests/test_pause_release.py",
-    "tests/test_hue_api.py",
-    "tests/test_discovery.py",
-    "tests/test_user_store.py",
-    "tests/test_e2e.py",
-    "tests/test_integration.py",
-    "tests/test_translations.py",
-]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100

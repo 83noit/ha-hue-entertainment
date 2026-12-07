@@ -79,8 +79,10 @@ async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> MockConfigEntry
 
 
 async def test_setup_creates_device_and_sensor_and_unloads_cleanly(hass: HomeAssistant) -> None:
-    entry = await _setup(hass, _entry())
-    data = entry.runtime_data
+    dtls_port = _free_udp_port()
+    entry = await _setup(
+        hass, _entry(**{CONF_ENTERTAINMENT_PORT: dtls_port, CONF_BIND_IP: "127.0.0.1"})
+    )
 
     device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, BRIDGE_ID)})
     assert device is not None and device.model == const.BRIDGE_MODEL_ID
@@ -90,12 +92,12 @@ async def test_setup_creates_device_and_sensor_and_unloads_cleanly(hass: HomeAss
     )
     assert entity_id is not None
     assert hass.states.get(entity_id).state == "off"
-    assert data.dtls_server._thread is not None and data.dtls_server._thread.is_alive()
+    assert _udp_port_is_taken(dtls_port)  # the DTLS server is listening
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.NOT_LOADED
-    assert not data.dtls_server._thread.is_alive()
+    assert not _udp_port_is_taken(dtls_port)
 
 
 async def test_bind_failure_raises_not_ready(hass: HomeAssistant) -> None:
@@ -108,6 +110,21 @@ async def test_bind_failure_raises_not_ready(hass: HomeAssistant) -> None:
         assert not await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+def _free_udp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _udp_port_is_taken(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return True
+    return False
 
 
 def _free_tcp_port() -> int:
@@ -195,8 +212,42 @@ async def test_bind_failure_at_deferred_start_frees_the_http_port_and_retries(
     _assert_tcp_port_is_free(http_port)
 
 
+async def test_taken_entertainment_port_raises_not_ready_and_loads_once_free(
+    hass: HomeAssistant,
+) -> None:
+    """Another socket on the DTLS port: setup is retried, not left with a dead server."""
+    from custom_components.hue_entertainment.hue_api import HueAPIServer
+
+    http_port = _free_tcp_port()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+        other.bind(("127.0.0.1", 0))
+        port = other.getsockname()[1]
+        entry = _entry(
+            **{CONF_API_PORT: http_port, CONF_ENTERTAINMENT_PORT: port, CONF_BIND_IP: "127.0.0.1"}
+        )
+        entry.add_to_hass(hass)
+        with patch.object(
+            HueAPIServer, "async_stop", autospec=True, side_effect=HueAPIServer.async_stop
+        ) as api_stop:
+            assert not await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.SETUP_RETRY
+        assert f"dtls={port}" in (entry.reason or "")
+        # The HTTP side, already started, was really taken down again
+        api_stop.assert_called()
+        _assert_tcp_port_is_free(http_port)
+
+    # The port is free again: the retry succeeds
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert _udp_port_is_taken(port)  # by the DTLS server now
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    _assert_tcp_port_is_free(http_port)
+
+
 async def test_missing_openssl_fails_setup_without_retry(hass: HomeAssistant) -> None:
-    from custom_components.hue_entertainment.dtls_psk import OpenSSLUnavailable
+    from dtls_psk import OpenSSLUnavailable
 
     entry = _entry()
     entry.add_to_hass(hass)
@@ -671,14 +722,25 @@ async def test_takeover_by_another_client_aborts_the_old_stream(hass: HomeAssist
 
 
 async def test_clean_dtls_close_ends_the_session(hass: HomeAssistant) -> None:
-    entry = await _setup(hass, _entry())
+    from dtls_psk import DTLSPSKServer
+
+    given: dict = {}
+
+    def build(*args, **kwargs):
+        """The real server, noting what the integration passes it."""
+        given.update(kwargs)
+        return DTLSPSKServer(*args, **kwargs)
+
+    with patch("custom_components.hue_entertainment.DTLSPSKServer", side_effect=build):
+        entry = await _setup(hass, _entry())
+    session_ended = given["session_end_callback"]
     data = entry.runtime_data
     await data.api_server._set_entertainment_active(True, "tvuser")
     # (no block_till_done while a session is up: it would wait for the watchdog)
-    data.dtls_server._session_end_callback("idle")  # left to the watchdog
+    session_ended("idle")  # left to the watchdog
     await asyncio.sleep(0.05)
     assert data.engine.is_active
-    data.dtls_server._session_end_callback("closed")
+    session_ended("closed")
     await asyncio.sleep(0.05)
     assert not data.engine.is_active
     assert not data.api_server.entertainment_active

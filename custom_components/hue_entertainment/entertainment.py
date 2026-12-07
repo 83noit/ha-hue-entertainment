@@ -181,12 +181,17 @@ def _v1_state_to_service_data(body: dict[str, Any]) -> dict[str, Any]:
 
 
 class FrameMailbox:
-    """Single-slot hand-off from the DTLS thread to the event loop.
+    """Single slot between the DTLS server's frame callback and the engine.
 
-    The TV sends ~25 frames/s; if the loop ever stalls, queuing every frame
-    with ``call_soon_threadsafe`` would let a backlog build.  Keeping only the
-    freshest frame and scheduling at most one loop callback at a time bounds
-    the work to one parse per loop iteration.
+    The TV sends ~25 frames/s, and the DTLS server delivers each one to its
+    callback on the event loop. Parsing every frame of a burst (after the
+    loop was busy for a moment) would be wasted work: only the freshest
+    matters. ``put`` keeps that one and schedules at most one delivery, so
+    however many frames arrive in a row, one is parsed, a loop turn later.
+
+    It does not keep callbacks from queueing up on a stalled loop: that
+    happens before ``put`` is called. ``put`` itself is safe to call from
+    any thread.
     """
 
     def __init__(self, loop: asyncio.AbstractEventLoop, handler: Callable[[bytes], None]) -> None:
@@ -198,7 +203,7 @@ class FrameMailbox:
         self.coalesced = 0  # frames superseded before the loop got to them
 
     def put(self, frame: bytes) -> None:
-        """Thread-safe: store the freshest frame and wake the loop once."""
+        """Store the freshest frame and schedule one delivery (thread-safe)."""
         with self._lock:
             if self._latest is not None:
                 self.coalesced += 1
@@ -230,7 +235,7 @@ def _log_teardown_failure(task: asyncio.Task[None]) -> None:
 class EntertainmentEngine:
     """Process HueStream frames and update HA lights.
 
-    Frames arrive from the DTLS thread at ~25fps.  The engine throttles to
+    Frames arrive on the event loop at ~25fps.  The engine throttles to
     TARGET_FPS, applies tolerance-based dedup, and writes the freshest colour
     into a per-light slot.  A background drain loop sends one Zigbee command at
     a time (round-robin, adaptive rate) so the radio is never overloaded.
