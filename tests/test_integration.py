@@ -7,6 +7,7 @@ they are skipped under the plain nix shell.
 from __future__ import annotations
 
 import asyncio
+import socket
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -14,7 +15,8 @@ import pytest
 pytest.importorskip("pytest_homeassistant_custom_component")
 
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
-from homeassistant.core import HomeAssistant  # noqa: E402
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED  # noqa: E402
+from homeassistant.core import CoreState, HomeAssistant  # noqa: E402
 from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
 from homeassistant.helpers import device_registry as dr  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
@@ -106,6 +108,91 @@ async def test_bind_failure_raises_not_ready(hass: HomeAssistant) -> None:
         assert not await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+def _free_tcp_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _assert_tcp_port_is_free(port: int) -> None:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", port))  # raises if a listener was left behind
+
+
+def _dtls_start_refused():
+    """The DTLS server's start failing the way a refused OpenSSL configuration does."""
+    return patch(
+        "custom_components.hue_entertainment.DTLSPSKServer.async_start",
+        side_effect=RuntimeError("SSL_CTX_set_cipher_list failed"),
+    )
+
+
+async def test_dtls_start_error_fails_setup_for_good_and_frees_the_http_port(
+    hass: HomeAssistant,
+) -> None:
+    """Not a bind failure: no retry, and the HTTP listener started before it is gone."""
+    http_port = _free_tcp_port()
+    entry = _entry(**{CONF_API_PORT: http_port, CONF_BIND_IP: "127.0.0.1"})
+    entry.add_to_hass(hass)
+    with _dtls_start_refused():
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert "SSL_CTX_set_cipher_list failed" in (entry.reason or "")
+    _assert_tcp_port_is_free(http_port)
+
+    # Nothing was left behind: once the server starts, a reload loads the entry
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.LOADED
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_dtls_start_error_at_deferred_start_does_not_leave_a_half_started_entry(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Home Assistant still starting: the servers start later, when setup can no longer fail."""
+    http_port = _free_tcp_port()
+    entry = _entry(**{CONF_API_PORT: http_port, CONF_BIND_IP: "127.0.0.1"})
+    entry.add_to_hass(hass)
+    hass.set_state(CoreState.starting)
+    with _dtls_start_refused():
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.state is ConfigEntryState.LOADED  # nothing started yet
+
+        hass.set_state(CoreState.running)
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await hass.async_block_till_done()
+
+    assert "Cannot start the Hue bridge servers" in caplog.text
+    assert entry.state is ConfigEntryState.SETUP_ERROR  # reloaded, and failed where it shows
+    assert "SSL_CTX_set_cipher_list failed" in (entry.reason or "")
+    _assert_tcp_port_is_free(http_port)
+
+
+async def test_bind_failure_at_deferred_start_frees_the_http_port_and_retries(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    http_port = _free_tcp_port()
+    entry = _entry(**{CONF_API_PORT: http_port, CONF_BIND_IP: "127.0.0.1"})
+    entry.add_to_hass(hass)
+    hass.set_state(CoreState.starting)
+    with patch(
+        "custom_components.hue_entertainment.DTLSPSKServer.async_start",
+        side_effect=OSError(98, "Address already in use"),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        hass.set_state(CoreState.running)
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await hass.async_block_till_done()
+
+    assert "reloading to retry" in caplog.text
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    _assert_tcp_port_is_free(http_port)
 
 
 async def test_missing_openssl_fails_setup_without_retry(hass: HomeAssistant) -> None:

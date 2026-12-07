@@ -377,12 +377,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         try:
             await api_server.async_start()
             await dtls_server.async_start()
-        except OSError as err:
-            # Port in use (typically :80) or bind IP not on this host.
+        except (OSError, RuntimeError) as err:
+            # Whichever of the two failed, neither stays up: a listener left
+            # behind would hold its port against the next attempt.
             await dtls_server.async_stop()
             await api_server.async_stop()
-            raise ConfigEntryNotReady(
-                f"Cannot bind Hue bridge ports (http={http_port}, dtls={ent_port}): {err}"
+            if isinstance(err, OSError):
+                # Port in use (typically :80) or bind IP not on this host:
+                # that can change, so Home Assistant retries.
+                raise ConfigEntryNotReady(
+                    f"Cannot bind Hue bridge ports (http={http_port}, dtls={ent_port}): {err}"
+                ) from err
+            # The DTLS server could not be configured (OpenSSL refused its
+            # settings). Trying again would fail the same way: no retry.
+            raise ConfigEntryError(
+                f"Cannot start the Hue bridge servers (DTLS on :{ent_port}): {err}"
             ) from err
         await discovery.async_start()
         _LOGGER.info(
@@ -417,6 +426,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             except ConfigEntryNotReady as err:
                 # Too late to fail setup — surface it and let HA retry via reload.
                 _LOGGER.error("%s — reloading to retry", err)
+                hass.config_entries.async_schedule_reload(entry.entry_id)
+            except ConfigEntryError as err:
+                # Too late to fail setup here as well. The reload runs the
+                # start again inside setup, where it fails for good and the
+                # entry shows the reason instead of looking loaded.
+                _LOGGER.error("%s — reloading to report the failed setup", err)
                 hass.config_entries.async_schedule_reload(entry.entry_id)
 
         unsub_started = hass.bus.async_listen_once(
