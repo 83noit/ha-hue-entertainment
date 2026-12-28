@@ -178,6 +178,8 @@ Zigbee radios handle one command per light at a time (~150–200 ms round-trip).
 
 Instead, each incoming frame writes its colour into a per-light slot (newest wins, older frames discarded). A background loop round-robins through the lights, sending one `light.turn_on` call at a time. The transition duration is set dynamically to match the measured inter-update interval, so lights fade smoothly rather than stepping. On a cut the fade is short, so the lights change with the picture.
 
+Failed commands are retried, 1 second later at first and up to 30 seconds apart.
+
 With 4 lights on a typical Zigbee coordinator, expect ~5–6 commands/second (~1.5 updates/light/second) with continuous smooth fading.
 
 This pacing only covers the bridge's own traffic — it has no visibility into commands your other automations send to the same lights or the same Zigbee mesh at the same time, and a scene, a sweep or an OTA update competing for that airtime can cause the same kind of lag or a missed command on either side. `pause` and `release` (see [Pause, resume, release](#pause-resume-release) above) exist for exactly this: calling one before your own automation touches these lights is how it steps out of the way instead of contending for the radio. Full contract and edge cases: [docs/pause-release.md](docs/pause-release.md).

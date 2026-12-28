@@ -35,6 +35,8 @@ from .const import (
     JUMP_CIE,
     RESTORE_TIMEOUT,
     RESTORE_TRANSITION,
+    RETRY_MAX,
+    RETRY_MIN,
 )
 
 STATE_UNAVAILABLE = "unavailable"  # homeassistant.const, inlined so the module imports without HA
@@ -80,10 +82,23 @@ class LightMapping:
     # The stream colour last sent, and since when a newer one has been waiting
     shown: dict[str, Any] | None = field(default=None, repr=False)
     waiting_since: float = 0.0
+    # Failed stream commands in a row, and when the next one may be sent
+    failures: int = 0
+    retry_at: float = 0.0
     # Classic mode (v1 REST): pending_data carries its own transition
     explicit_transition: bool = False
     # Logged once per unavailable spell so the drain loop doesn't spam
     unavailable_logged: bool = False
+
+    def forget_colour(self) -> None:
+        """Take the light's colour as unknown, so that the next frame is sent.
+
+        On a still picture every frame resembles the last one: a colour that
+        never arrived would otherwise be missing until the picture changes.
+        """
+        self.last_r = self.last_g = self.last_b = -1
+        self.last_sent = 0.0
+        self.shown = None
 
 
 def _parse_v2_channels(data: bytes) -> list[ChannelColor]:
@@ -583,9 +598,9 @@ class EntertainmentEngine:
         for m in self._mappings.values():
             m.dirty = False
             m.pending_data = None
-            m.last_r = m.last_g = m.last_b = -1
-            m.last_sent = 0.0
-            m.shown = None
+            m.forget_colour()
+            m.failures = 0
+            m.retry_at = 0.0
 
     def _ensure_drain_task(self) -> None:
         if not self._drain_running:
@@ -1053,8 +1068,14 @@ class EntertainmentEngine:
                     return
                 self._wake.clear()
                 sent_any = False
+                next_due: float | None = None  # earliest end of a light's delay
                 for mapping in mappings:
                     if not mapping.dirty:
+                        continue
+                    due = 0.0 if mapping.explicit_transition else mapping.retry_at
+                    if time.monotonic() < due:
+                        # Keeps its slot, where newer colours replace this one
+                        next_due = due if next_due is None else min(next_due, due)
                         continue
                     # Grab and clear the slot atomically (single-threaded event loop)
                     data = mapping.pending_data
@@ -1073,6 +1094,7 @@ class EntertainmentEngine:
                         # this one is dropped, not kept for later.
                         continue
                     if not self._light_available(mapping):
+                        mapping.forget_colour()
                         continue
                     sent_any = True
                     self._total_commands_sent += 1
@@ -1089,25 +1111,42 @@ class EntertainmentEngine:
                         await self._hass.services.async_call("light", service, data, blocking=True)
                     except Exception:  # noqa: BLE001
                         _LOGGER.debug("Failed to update %s", mapping.entity_id, exc_info=True)
+                        failed = True
+                    else:
+                        failed = False
                     if self._drain_token is not token:
                         # Stopped or replaced while that call was under way,
                         # and the cancellation did not get through.
                         _LOGGER.debug("Superseded light command loop stopping")
                         return
+                    if not failed:
+                        mapping.failures = 0
+                    elif not explicit:
+                        # Again with the next frame, but not at 25 fps
+                        mapping.forget_colour()
+                        delay = min(RETRY_MIN * 2 ** min(mapping.failures, 10), RETRY_MAX)
+                        mapping.failures += 1
+                        mapping.retry_at = time.monotonic() + delay
                 if sent_any:
                     idle_since = None
                     continue
-                if not self._active:
+                now = time.monotonic()
+                if next_due is not None:
+                    idle_since = None  # a colour is waiting
+                elif not self._active:
                     # Classic mode (no stream): exit once nothing has been
                     # queued for a while; the next command restarts the loop.
-                    now = time.monotonic()
                     if idle_since is None:
                         idle_since = now
                     elif now - idle_since > CLASSIC_DRAIN_IDLE:
                         return
-                # Nothing dirty — sleep until new data is slotted (or the idle check is due)
+                # Nothing to send now — sleep until new data is slotted (or a
+                # light's delay is over, or the idle check is due)
+                pause = CLASSIC_DRAIN_IDLE
+                if next_due is not None:
+                    pause = min(pause, max(next_due - now, 0))
                 try:
-                    await asyncio.wait_for(self._wake.wait(), timeout=CLASSIC_DRAIN_IDLE)
+                    await asyncio.wait_for(self._wake.wait(), timeout=pause)
                 except TimeoutError:
                     pass
         except asyncio.CancelledError:

@@ -33,9 +33,12 @@ class Lights:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
         self.states: dict[str, str] = {}
+        self.failing: set[str] = set()
 
     async def __call__(self, _domain, service, data, blocking=True) -> None:
         self.calls.append({"service": service, **data})
+        if data["entity_id"] in self.failing:
+            raise RuntimeError("no answer from the light")
 
     def to(self, light: str) -> list[dict[str, Any]]:
         return [call for call in self.calls if call["entity_id"] == light]
@@ -169,3 +172,87 @@ async def test_big_change_in_a_moving_scene_fades_over_its_wait():
     await asyncio.sleep(0.01)
     assert lights.calls[-1]["rgb_color"] == [250, 0, 0]
     assert lights.calls[-1]["transition"] == 0.7
+
+
+# ---------------------------------------------------------------------------
+# Colours that did not make it
+# ---------------------------------------------------------------------------
+
+
+async def test_light_back_from_unavailable_gets_its_colour_on_a_still_picture():
+    engine, lights = await _session()
+    lights.states["light.1"] = "unavailable"
+    for _ in range(3):
+        await _grey(engine, 200)
+    assert lights.calls == []
+    lights.states["light.1"] = "on"
+    for _ in range(3):
+        await _grey(engine, 200)
+    assert [(call["brightness"], call["transition"]) for call in lights.calls] == [(200, 0)]
+
+
+async def test_failed_command_is_sent_again_on_a_still_picture(monkeypatch):
+    monkeypatch.setattr(_ent, "RETRY_MIN", 0.05)
+    engine, lights = await _session()
+    lights.failing.add("light.1")
+    await _grey(engine, 200)
+    lights.failing.clear()
+    await _grey(engine, 200)
+    assert len(lights.calls) == 1  # not at once
+    await asyncio.sleep(0.1)  # no other frame needed
+    await _grey(engine, 200)
+    assert [call["brightness"] for call in lights.calls] == [200, 200]
+
+
+async def test_retries_of_a_failing_light_are_spaced_out_and_cost_the_others_nothing(monkeypatch):
+    monkeypatch.setattr(_ent, "RETRY_MIN", 0.04)
+    monkeypatch.setattr(_ent, "RETRY_MAX", 0.1)
+    engine, lights = await _session(2)
+    lights.failing.add("light.1")
+    for turn in range(40):
+        await _grey(engine, 200, light=1, wait=0)
+        await _grey(engine, 100 if turn % 2 else 200, light=2)
+    # 40 frames in some 0.4 s: at 0, then after 0.04, 0.08, 0.1, 0.1... s
+    assert 3 <= len(lights.to("light.1")) <= 10
+    assert len(lights.to("light.2")) >= 20
+
+
+async def test_delay_between_retries_starts_over_after_a_success(monkeypatch):
+    monkeypatch.setattr(_ent, "RETRY_MIN", 0.01)
+    engine, lights = await _session()
+    lights.failing.add("light.1")
+    for _ in range(6):
+        await _grey(engine, 200)
+    assert engine._mappings[1].failures > 1
+    lights.failing.clear()
+    async with asyncio.timeout(2):
+        while engine._mappings[1].failures:
+            await _grey(engine, 200)
+
+
+async def test_a_light_that_fails_for_hours_is_still_tried(monkeypatch):
+    engine, lights = await _session()
+    lights.failing.add("light.1")
+    engine._mappings[1].failures = 5000
+    await _grey(engine, 200)
+    assert engine._mappings[1].failures == 5001
+    assert not engine._drain_task.done()
+
+
+async def test_classic_command_does_not_wait_for_a_retry():
+    engine, lights = await _session()
+    lights.failing.add("light.1")
+    await _grey(engine, 200)
+    engine.handle_light_command(1, {"on": False})
+    await asyncio.sleep(0.01)
+    assert [call["service"] for call in lights.calls] == ["turn_on", "turn_off"]
+
+
+async def test_failed_classic_command_is_not_repeated(monkeypatch):
+    """The TV sends the next one by itself; a late repeat could undo it."""
+    monkeypatch.setattr(_ent, "RETRY_MIN", 0.01)
+    engine, lights = await _session()
+    lights.failing.add("light.1")
+    engine.handle_light_command(1, {"on": True, "bri": 100})
+    await asyncio.sleep(0.05)
+    assert len(lights.calls) == 1
