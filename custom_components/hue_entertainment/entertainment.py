@@ -342,7 +342,9 @@ class EntertainmentEngine:
 
         api_version, color_space, channels = parsed
 
-        if not self._first_frame_logged:
+        if self._active and not self._first_frame_logged:
+            # Only a session's own frames: a late or stray one in between
+            # would claim the line (it is reset when a session starts)
             self._first_frame_logged = True
             cs = "XY" if color_space == COLOR_SPACE_XY else "RGB"
             ch = ", ".join(f"ch{c.channel_id}=({c.r},{c.g},{c.b})" for c in channels)

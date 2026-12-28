@@ -1003,6 +1003,24 @@ class TestDrainLoop:
         assert "1 frames received, 1 commands sent to lights" in caplog.text
 
     @pytest.mark.asyncio
+    async def test_first_frame_is_logged_for_the_session_not_a_stray_one(self, caplog):
+        engine, _hass = _make_live_engine(channels=1)
+        caplog.set_level(logging.INFO)
+        frame = _v2_header() + _v2_channel(0, 1000, 2000, 3000)
+        engine.handle_frame(frame)  # stray: no session
+        assert "First HueStream frame" not in caplog.text
+        await engine.async_snapshot_lights()
+        engine.handle_frame(frame)
+        engine.handle_frame(frame)
+        assert caplog.text.count("First HueStream frame") == 1
+        await engine.async_restore_lights()
+        engine.handle_frame(frame)  # late, after the session
+        await engine.async_snapshot_lights()
+        engine.handle_frame(frame)
+        assert caplog.text.count("First HueStream frame") == 2
+        await engine.async_restore_lights()
+
+    @pytest.mark.asyncio
     async def test_stream_frames_get_dynamic_transition(self):
         engine, hass = _make_live_engine(channels=1)
         await engine.async_snapshot_lights()
