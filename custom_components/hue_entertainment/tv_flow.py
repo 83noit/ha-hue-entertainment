@@ -7,6 +7,7 @@ light, which part of the screen's border the light follows.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import voluptuous as vol
@@ -27,6 +28,7 @@ from .const import (
     CONF_TV_PASSWORD,
     CONF_TV_POSITIONS,
     CONF_TV_USERNAME,
+    DOMAIN,
 )
 from .jointspace import (
     POSITION_AUTO,
@@ -37,6 +39,7 @@ from .jointspace import (
     TVTimeout,
     parse_position,
 )
+from .light_test import async_blink
 
 CONF_TV_PAIR_AGAIN = "tv_pair_again"
 CONF_PIN = "pin"
@@ -76,6 +79,7 @@ class TVFlowMixin(FlowHandler):
     _tv_pair_state: dict[str, Any] | None = None
     _tv_positions: dict[str, str]
     _tv_index = 0
+    _tv_blink: asyncio.Task[None] | None = None
 
     def _tv_current(self) -> dict[str, Any]:
         return {}
@@ -179,7 +183,15 @@ class TVFlowMixin(FlowHandler):
         return await self.async_step_tv_position()
 
     async def async_step_tv_position(self, user_input: dict[str, Any] | None = None) -> Any:
-        """One light per form: the part of the screen's border it follows."""
+        """One light per form: the part of the screen's border it follows.
+
+        The light blinks as its form opens, to show which one it is.
+        """
+        if self._tv_blink is not None:
+            # Let it end: the next step may be a session, which would take a
+            # light in the middle of blinking for how it was before.
+            await asyncio.wait({self._tv_blink})
+            self._tv_blink = None
         if user_input is not None:
             self._tv_positions[self._tv_lights[self._tv_index]] = user_input[CONF_POSITION]
             self._tv_index += 1
@@ -199,6 +211,13 @@ class TVFlowMixin(FlowHandler):
         if position not in options:
             options.append(position)  # a finer angle set outside this form
         state = self.hass.states.get(entity_id)
+        if all(
+            other.runtime_data.engine.status == "idle"
+            for other in self.hass.config_entries.async_loaded_entries(DOMAIN)
+        ):
+            self._tv_blink = self.hass.async_create_background_task(
+                async_blink(self.hass, entity_id), name=f"{DOMAIN}_blink"
+            )
         return self.async_show_form(
             step_id="tv_position",
             data_schema=vol.Schema(

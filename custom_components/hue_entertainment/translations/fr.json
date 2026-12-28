@@ -5,6 +5,11 @@
         "name": "Ambilight actif"
       }
     },
+    "button": {
+      "test_lights": {
+        "name": "Tester les lumières"
+      }
+    },
     "sensor": {
       "status": {
         "name": "État",
@@ -92,7 +97,7 @@
       },
       "tv_position": {
         "title": "Position de la lumière",
-        "description": "Lumière {number} sur {count}. Dans quelle direction se trouve **{light}** par rapport au centre de l'écran ? La lumière suit les couleurs Ambilight de cette zone du bord de l'écran. Les lumières laissées sur « Automatique » se partagent le bord supérieur, de gauche à droite dans l'ordre de votre sélection.",
+        "description": "Lumière {number} sur {count}. Elle clignote à l'ouverture de ce formulaire, sauf si l'Ambilight est en cours. Dans quelle direction se trouve **{light}** par rapport au centre de l'écran ? La lumière suit les couleurs Ambilight de cette zone du bord de l'écran. Les lumières laissées sur « Automatique » se partagent le bord supérieur, de gauche à droite dans l'ordre de votre sélection.",
         "data": {
           "position": "Direction"
         }
@@ -159,7 +164,7 @@
       },
       "tv_position": {
         "title": "Position de la lumière",
-        "description": "Lumière {number} sur {count}. Dans quelle direction se trouve **{light}** par rapport au centre de l'écran ? La lumière suit les couleurs Ambilight de cette zone du bord de l'écran. Les lumières laissées sur « Automatique » se partagent le bord supérieur, de gauche à droite dans l'ordre de votre sélection.",
+        "description": "Lumière {number} sur {count}. Elle clignote à l'ouverture de ce formulaire, sauf si l'Ambilight est en cours. Dans quelle direction se trouve **{light}** par rapport au centre de l'écran ? La lumière suit les couleurs Ambilight de cette zone du bord de l'écran. Les lumières laissées sur « Automatique » se partagent le bord supérieur, de gauche à droite dans l'ordre de votre sélection.",
         "data": {
           "position": "Direction"
         }
@@ -210,6 +215,9 @@
     },
     "openssl_unavailable": {
       "message": "Le streaming Entertainment nécessite OpenSSL 3 (libssl), qui n'a pas pu être chargé : {error}"
+    },
+    "lights_in_use": {
+      "message": "Les lumières sont en cours d'utilisation, ou Home Assistant n'a pas fini de démarrer. Arrêtez d'abord l'Ambilight du téléviseur, puis réessayez."
     }
   }
 }

@@ -642,6 +642,11 @@ class EntertainmentEngine:
             self._drain_running = True
             self._notify()
 
+    def forget_colours(self) -> None:
+        """Somebody else sends the colours from here on: the next are sent, whatever they are."""
+        for mapping in self._mappings.values():
+            mapping.forget_colour()
+
     async def async_snapshot_lights(self) -> None:
         """Snapshot current light states so they can be restored after entertainment."""
         if self._closed:

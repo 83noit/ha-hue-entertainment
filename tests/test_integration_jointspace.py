@@ -28,6 +28,7 @@ from pytest_homeassistant_custom_component.common import (  # noqa: E402
 )
 
 from custom_components.hue_entertainment import jointspace as js  # noqa: E402
+from custom_components.hue_entertainment import light_test  # noqa: E402
 from custom_components.hue_entertainment.const import (  # noqa: E402
     CONF_BRIDGE_ID,
     CONF_INPUT,
@@ -336,10 +337,12 @@ async def _configure(hass: HomeAssistant, result, data):
 
 
 async def test_config_flow_pairs_by_pin_and_creates_a_jointspace_entry(
-    hass: HomeAssistant, unpaired_tv
+    hass: HomeAssistant, unpaired_tv, monkeypatch
 ) -> None:
     tv = unpaired_tv
-    async_mock_service(hass, "light", "turn_on")
+    monkeypatch.setattr(light_test, "BLINK_INTERVAL", 0.01)
+    async_mock_service(hass, "light", "turn_off")
+    blinks = async_mock_service(hass, "light", "turn_on")
     hass.states.async_set("light.a", "off", {"friendly_name": "Sofa lamp"})
     result = await _start_tv_flow(hass)
     with patch(
@@ -359,6 +362,7 @@ async def test_config_flow_pairs_by_pin_and_creates_a_jointspace_entry(
         }
         result = await _configure(hass, result, {"position": "270"})
         assert result["step_id"] == "tv_position"
+        assert {call.data["entity_id"] for call in blinks} == {"light.a"}  # which one is it?
         assert result["description_placeholders"]["light"] == "light.b"
         result = await _configure(hass, result, {"position": "auto"})
 

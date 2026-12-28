@@ -5,6 +5,11 @@
         "name": "Ambilight active"
       }
     },
+    "button": {
+      "test_lights": {
+        "name": "Test lights"
+      }
+    },
     "sensor": {
       "status": {
         "name": "Status",
@@ -92,7 +97,7 @@
       },
       "tv_position": {
         "title": "Light position",
-        "description": "Light {number} of {count}. In which direction is **{light}**, seen from the middle of the screen? The light follows the Ambilight colours on that part of the screen's edge. Lights left on Automatic share the top edge, from left to right in the order you selected them.",
+        "description": "Light {number} of {count}. It blinks as this form opens, unless Ambilight is running. In which direction is **{light}**, seen from the middle of the screen? The light follows the Ambilight colours on that part of the screen's edge. Lights left on Automatic share the top edge, from left to right in the order you selected them.",
         "data": {
           "position": "Direction"
         }
@@ -159,7 +164,7 @@
       },
       "tv_position": {
         "title": "Light position",
-        "description": "Light {number} of {count}. In which direction is **{light}**, seen from the middle of the screen? The light follows the Ambilight colours on that part of the screen's edge. Lights left on Automatic share the top edge, from left to right in the order you selected them.",
+        "description": "Light {number} of {count}. It blinks as this form opens, unless Ambilight is running. In which direction is **{light}**, seen from the middle of the screen? The light follows the Ambilight colours on that part of the screen's edge. Lights left on Automatic share the top edge, from left to right in the order you selected them.",
         "data": {
           "position": "Direction"
         }
@@ -210,6 +215,9 @@
     },
     "openssl_unavailable": {
       "message": "Entertainment streaming needs OpenSSL 3 (libssl), which could not be loaded: {error}"
+    },
+    "lights_in_use": {
+      "message": "The lights are in use, or Home Assistant is still starting. Stop the TV's Ambilight first, then try again."
     }
   }
 }

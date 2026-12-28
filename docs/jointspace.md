@@ -46,7 +46,8 @@ remove the integration and add it again.
 6. For each light, choose the direction in which it sits as seen from the
    middle of the screen: above, below, left, right, or one of the four
    corners. The light then follows the Ambilight colours on that part of the
-   screen's edge. Several lights may share a direction; they get the same
+   screen's edge. A light blinks as its form opens, unless Ambilight is
+   running. Several lights may share a direction; they get the same
    colour. Lights left on **Automatic** share the top edge, from left to right
    in the order you selected them.
 
@@ -56,6 +57,23 @@ The TV must be on while you save: the settings are checked against it.
 
 On a TV whose Ambilight has no LEDs on one side (often the bottom), a light
 set to that side follows the nearest LEDs of the neighbouring sides.
+
+### Checking the directions
+
+Press **Test lights** on the device page while the lights are not following
+the TV. For 10 seconds each light shows a colour for its direction:
+
+| Direction | Colour |
+|---|---|
+| Left | red |
+| Above | green |
+| Right | blue |
+| Below | white |
+| A corner | a mix of its two sides |
+
+A light in another colour than its place around the screen calls for has the
+wrong direction: change it under **Configure**. The test uses your settings
+only, not the TV, which may be off.
 
 ## When the lights follow the TV
 

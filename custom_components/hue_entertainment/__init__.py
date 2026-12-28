@@ -46,6 +46,7 @@ from homeassistant.util.network import is_loopback
 
 from .config_flow import mac_from_bridge_id
 from .const import (
+    COLOR_SPACE_RGB,
     CONF_API_PORT,
     CONF_BIND_IP,
     CONF_BRIDGE_ID,
@@ -75,9 +76,13 @@ from .ha_http import async_get_http_host, resolve_use_ha_http
 from .history import EventHistory
 from .hue_api import HueAPIServer
 from .jointspace import JointSpaceClient, JointSpacePoller
+from .light_test import TEST_FRAME_INTERVAL, TEST_SECONDS, picture_channels
 from .user_store import UserStore
 
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.SENSOR]
+PLATFORMS = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.SENSOR]
+
+# The "client" that owns the session of a light test
+OWNER_LIGHT_TEST = "light test"
 
 # Service names — see services.yaml for field schemas and docs/pause-release.md
 # for the full contract these implement.
@@ -175,6 +180,7 @@ class HueEntertainmentData:
     mailbox: FrameMailbox
     cancel_watchdog: Callable[[], None]
     history: EventHistory
+    start_light_test: Callable[[], None]
     poller: JointSpacePoller | None = None
     poller_task: asyncio.Task | None = None
 
@@ -435,6 +441,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             # "before" snapshot stays; listeners learn the new owner.
             if dtls_server is not None:
                 dtls_server.abort_session()
+            engine.forget_colours()
             history.add("session taken over by another client")
             async_dispatcher_send(hass, SIGNAL_ENTERTAINMENT_CHANGED)
         session_owner = username
@@ -450,6 +457,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         held_session_owner = None
         _cancel_watchdog()
         await _async_stop_entertainment_session(reason)
+
+    async def _light_test() -> None:
+        """A short session showing a test picture. The TV may take it over."""
+        await _on_entertainment_start(OWNER_LIGHT_TEST)
+        positions: dict[str, Any] = _option(entry, CONF_TV_POSITIONS) or {}
+        channels = picture_channels(
+            len(light_entities),
+            None if bridge else [positions.get(entity_id) for entity_id in light_entities],
+        )
+        end = time.monotonic() + TEST_SECONDS
+        while engine.is_active and session_owner == OWNER_LIGHT_TEST:
+            if time.monotonic() >= end:
+                await _on_entertainment_stop("end of the light test")
+                return
+            engine.handle_channels(channels, COLOR_SPACE_RGB)
+            await asyncio.sleep(TEST_FRAME_INTERVAL)
+
+    @callback
+    def _start_light_test() -> None:
+        if not lights_ready or engine.status != "idle":
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="lights_in_use")
+        history.add("light test")
+        entry.async_create_background_task(hass, _light_test(), name=f"{DOMAIN}_light_test")
 
     api_server.set_entertainment_callbacks(_on_entertainment_start, _on_entertainment_stop)
     # TV "classic" mode (no DTLS stream): per-light REST commands follow the
@@ -467,6 +497,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         mailbox=mailbox,
         cancel_watchdog=_cancel_watchdog,
         history=history,
+        start_light_test=_start_light_test,
     )
 
     if not bridge:
@@ -483,7 +514,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             handle_channels=engine.handle_channels,
             start_session=lambda: _on_entertainment_start(INPUT_JOINTSPACE),
             stop_session=lambda: _on_entertainment_stop("picture black"),
-            is_active=lambda: engine.is_active,
+            # A light test is not the TV's session: the poller neither adds
+            # its colours to it nor ends it, but may take it over.
+            is_active=lambda: engine.is_active and session_owner != OWNER_LIGHT_TEST,
             history=history,
         )
 
