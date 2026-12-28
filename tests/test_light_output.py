@@ -429,3 +429,221 @@ def test_history_keeps_the_latest():
         history.add(str(number))
     events = [event.split(" ", 1)[1] for event in history.as_list()]
     assert events == [str(number) for number in range(36, 100)]
+
+
+# ---------------------------------------------------------------------------
+# Lights switched off by somebody else
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def restored(monkeypatch) -> list[str]:
+    """The lights put back at the end of a session."""
+    lights: list[str] = []
+
+    async def reproduce(_hass, states, **_kwargs) -> None:
+        lights.extend(state.entity_id for state in states)
+
+    monkeypatch.setattr(_ent, "async_reproduce_state", reproduce)
+    return lights
+
+
+def _with_names(engine: EntertainmentEngine) -> None:
+    engine._saved_states = [
+        MagicMock(state="on", entity_id=m.entity_id) for m in engine._mappings.values()
+    ]
+
+
+@pytest.fixture
+def quick_reports(monkeypatch):
+    monkeypatch.setattr(_ent, "STATE_REPORT_DELAY", 0.05)
+
+
+def _sent(lights: Lights, light: str = "light.1") -> list[Any]:
+    """Each command to a light: its brightness, or "off"."""
+    return [call.get("brightness", "off") for call in lights.to(light)]
+
+
+async def test_light_switched_off_is_left_alone_until_switched_on(restored, quick_reports):
+    engine, lights = await _session(2)
+    _with_names(engine)
+    for light in (1, 2):
+        await _grey(engine, 100, light=light)
+    await asyncio.sleep(0.06)
+    engine.handle_light_state("light.1", "on", "off")
+    for light in (1, 2):
+        await _grey(engine, 200, light=light)
+    assert _sent(lights) == [100]
+    assert _sent(lights, "light.2") == [100, 200]
+    assert engine.stats["switched_off_lights"] == ["light.1"]
+
+    engine.handle_light_state("light.1", "off", "on")
+    await _grey(engine, 200, light=1)
+    assert _sent(lights) == [100, 200]
+
+    engine.handle_light_state("light.1", "on", "off")
+    await engine.async_restore_lights()
+    assert restored == ["light.2"]
+    assert engine.stats["switched_off_lights"] == []  # for this session only
+
+
+async def test_colour_still_queued_elsewhere_does_not_bring_the_light_back(quick_reports):
+    """A service that returns at once: the light gets the colour some time later."""
+    engine, lights = await _session()
+    await _grey(engine, 100)
+    engine.handle_light_state("light.1", "on", "off")
+    engine.handle_light_state("light.1", "off", "on")  # the colour arrives
+    await _grey(engine, 200)
+    engine.handle_light_state("light.1", "on", "off")  # and our "off"
+    await asyncio.sleep(0.06)
+    await _grey(engine, 200)
+    assert _sent(lights) == [100, "off"]
+
+
+@pytest.mark.parametrize("under_way", [True, False])
+async def test_off_and_soon_on_again_rejoins(quick_reports, under_way):
+    engine, lights = await _session()
+    gate = asyncio.Event()
+    if under_way:
+        lights.hanging["light.1"] = gate
+    await _grey(engine, 100)
+    engine.handle_light_state("light.1", "on", "off")
+    lights.hanging.clear()
+    gate.set()
+    await asyncio.sleep(0.02)
+    engine.handle_light_state("light.1", "off", "on")
+    await _grey(engine, 200)
+    assert _sent(lights) == [100, "off"]  # can't tell yet
+    await asyncio.sleep(0.06)
+    await _grey(engine, 200)
+    assert _sent(lights) == [100, "off", 200]
+
+
+async def test_light_switched_off_as_the_session_ends_stays_off(restored):
+    engine, lights = await _session(2)
+    _with_names(engine)
+    await _grey(engine, 100, light=2)
+    lights.hanging["light.1"] = asyncio.Event()
+    await _grey(engine, 100, light=1)
+    engine.handle_light_state("light.1", "on", "off")
+    lights.hanging.clear()
+    await engine.async_restore_lights()
+    assert lights.calls[-1] == {"service": "turn_off", "entity_id": ["light.1"]}
+    assert restored == ["light.2"]
+
+
+async def test_session_ending_on_a_black_command_forgets_it(quick_reports, monkeypatch):
+    monkeypatch.setattr(_ent, "DRAIN_STOP_TIMEOUT", 0.01)
+    monkeypatch.setattr(_ent, "RESTORE_TRANSITION", 0)
+    monkeypatch.setattr(_ent, "RESTORE_TIMEOUT", 0)
+    engine, lights = await _session()
+    lights.hanging["light.1"] = asyncio.Event()
+    await _grey(engine, 0)
+    await engine.async_restore_lights()
+    lights.hanging.clear()
+    await engine.async_snapshot_lights()
+    await _grey(engine, 100)
+    await asyncio.sleep(0.06)
+    engine.handle_light_state("light.1", "on", "off")
+    assert engine.stats["switched_off_lights"] == ["light.1"]
+
+
+async def test_power_cut_during_a_still_picture():
+    engine, lights = await _session()
+    await _grey(engine, 200)
+    engine.handle_light_state("light.1", "on", "unavailable")
+    engine.handle_light_state("light.1", "unavailable", "on")
+    await _grey(engine, 200)
+    assert _sent(lights) == [200, 200]
+
+
+async def test_light_the_session_never_drove_is_not_restored(restored):
+    engine, _lights = await _session(2)
+    _with_names(engine)
+    await _grey(engine, 100, light=2)
+    await engine.async_restore_lights()
+    assert restored == ["light.2"]
+
+
+async def test_colour_waiting_for_a_light_switched_off_is_dropped(monkeypatch):
+    monkeypatch.setattr(_ent, "MIN_COMMAND_INTERVAL", 0.05)
+    engine, lights = await _session()
+    await _grey(engine, 100)
+    await _grey(engine, 200)  # waits for the minimum distance
+    engine.handle_light_state("light.1", "on", "off")
+    await asyncio.sleep(0.08)
+    assert _sent(lights) == [100, "off"]
+
+
+async def test_command_under_way_does_not_leave_the_light_on():
+    engine, lights = await _session()
+    gate = lights.hanging["light.1"] = asyncio.Event()
+    await _grey(engine, 200)
+    engine.handle_light_state("light.1", "on", "off")
+    lights.hanging.clear()
+    gate.set()
+    engine.handle_light_state("light.1", "off", "on")  # the command has landed
+    await asyncio.sleep(0.02)
+    assert [call["service"] for call in lights.calls] == ["turn_on", "turn_off"]
+    engine.handle_light_state("light.1", "on", "off")  # and so has the second
+    await _grey(engine, 100)
+    assert len(lights.calls) == 2
+
+
+async def test_off_of_our_own_is_not_somebody_elses(quick_reports):
+    engine, lights = await _session()
+    await _grey(engine, 100)
+    await _grey(engine, 0)
+    engine.handle_light_state("light.1", "on", "off")
+    await _grey(engine, 100)
+    engine.handle_light_state("light.1", "off", "on")
+    engine.handle_light_state("light.1", "on", "off")  # a late report
+    await _grey(engine, 200)
+    assert [call["brightness"] for call in lights.calls] == [100, 0, 100, 200]
+
+    await asyncio.sleep(0.2)
+    engine.handle_light_state("light.1", "on", "off")
+    await _grey(engine, 100)
+    assert len(lights.calls) == 4
+
+
+async def test_light_back_from_a_power_cut_follows_again():
+    engine, lights = await _session()
+    await _grey(engine, 100)
+    engine.handle_light_state("light.1", "on", "unavailable")
+    engine.handle_light_state("light.1", "unavailable", "off")
+    await _grey(engine, 200)
+    assert [call["brightness"] for call in lights.calls] == [100, 200]
+
+
+async def test_restore_of_the_last_session_switches_nothing_off_for_good():
+    """A light that was off before is switched off again as the next session starts."""
+    engine, lights = await _session()
+    _with_names(engine)
+    await _grey(engine, 100)
+    await engine.async_restore_lights()
+    await engine.async_snapshot_lights()
+    engine.handle_light_state("light.1", "on", "off")
+    await _grey(engine, 200)
+    assert lights.calls[-1]["brightness"] == 200
+
+
+async def test_light_left_alone_is_in_the_next_snapshot(monkeypatch):
+    """The next session starts while the lights of the last are on their way back."""
+    gate = asyncio.Event()
+
+    async def slow(*_args, **_kwargs) -> None:
+        await gate.wait()
+
+    monkeypatch.setattr(_ent, "async_reproduce_state", slow)
+    engine, _lights = await _session(2)
+    _with_names(engine)
+    for light in (1, 2):
+        await _grey(engine, 100, light=light)
+    engine.handle_light_state("light.1", "on", "off")
+    ending = asyncio.create_task(engine.async_restore_lights())
+    await asyncio.sleep(0.01)
+    await engine.async_snapshot_lights()
+    assert len(engine._saved_states) == 2
+    gate.set()
+    await ending

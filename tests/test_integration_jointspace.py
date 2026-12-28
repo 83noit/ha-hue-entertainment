@@ -20,6 +20,7 @@ import haphilipsjs  # noqa: E402
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED  # noqa: E402
 from homeassistant.core import CoreState, HomeAssistant  # noqa: E402
+from homeassistant.helpers import config_validation as cv  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
@@ -813,3 +814,27 @@ async def test_diagnostics_tell_what_happened_without_the_tv_address(
     assert diag["jointspace"]["last_error"] == "TVUnreachable: http://**REDACTED**:1925/6/system"
     assert "127.0.0.1" not in str(diag)
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_light_switched_off_during_a_session_stays_off(hass: HomeAssistant, tv) -> None:
+    """Also when Home Assistant takes the "off" for the result of our last command."""
+    calls: list = []
+
+    async def turn_on(call) -> None:
+        calls.append(call)
+        for entity_id in cv.ensure_list(call.data["entity_id"]):
+            hass.states.async_set(entity_id, "on", dict(call.data), context=call.context)
+
+    hass.services.async_register("light", "turn_on", turn_on)
+    entry = await setup(hass, tv_entry(tv))
+    show(tv, RED)
+    await until(lambda: {c.data["entity_id"] for c in calls} >= set(LIGHTS))
+    hass.states.async_set("light.a", "off", context=calls[-1].context)
+    await asyncio.sleep(0.05)
+    calls.clear()
+    show(tv, (0, 0, 200))
+    await until(lambda: calls)
+    await asyncio.sleep(0.2)
+    assert {call.data["entity_id"] for call in calls} == {"light.b"}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert hass.states.get("light.a").state == "off"

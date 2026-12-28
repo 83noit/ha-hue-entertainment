@@ -24,8 +24,8 @@ from tests.engine_harness import const as _const
 from tests.engine_harness import ent as _ent
 
 ChannelColor = _ent.ChannelColor
-BEFORE = MagicMock(state="on", name="the room before the session")
-STREAM = MagicMock(state="on", name="a colour the stream left on the light")
+BEFORE = MagicMock(state="on", entity_id="light.a", name="the room before the session")
+STREAM = MagicMock(state="on", entity_id="light.a", name="a colour the stream left on the light")
 
 
 def _engine(states: dict[str, MagicMock]) -> tuple[EntertainmentEngine, MagicMock]:
@@ -34,7 +34,17 @@ def _engine(states: dict[str, MagicMock]) -> tuple[EntertainmentEngine, MagicMoc
     hass.services.async_call = AsyncMock()
     hass.states.get = MagicMock(side_effect=lambda entity_id: states[entity_id])
     mappings = [LightMapping(channel_id=i + 1, entity_id=e) for i, e in enumerate(states)]
-    return EntertainmentEngine(hass, mappings), hass
+    engine = EntertainmentEngine(hass, mappings)
+    start = engine.async_snapshot_lights
+
+    async def start_and_drive_the_lights() -> None:
+        """Only what a session has sent a command is restored after it."""
+        await start()
+        for mapping in mappings:
+            mapping.touched = True
+
+    engine.async_snapshot_lights = start_and_drive_the_lights
+    return engine, hass
 
 
 class Restores:

@@ -72,6 +72,8 @@ async def _streaming_entry(hass: HomeAssistant) -> MockConfigEntry:
     await hass.async_block_till_done()
     await entry.runtime_data.api_server._set_entertainment_active(True, "tvuser")
     assert entry.runtime_data.engine.is_active
+    # As if a frame had come: only then is there something to restore
+    entry.runtime_data.engine._mappings[1].touched = True
     return entry
 
 

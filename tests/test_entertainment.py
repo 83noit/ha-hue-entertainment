@@ -616,6 +616,8 @@ class TestSnapshotRestore:
             (s for s in fake_states if s.entity_id == eid), None
         )
         await engine.async_snapshot_lights()
+        for mapping in engine._mappings.values():
+            mapping.touched = True  # only what was sent a command is restored
 
         reproduce_mock = AsyncMock()
         with patch.object(_ent, "async_reproduce_state", reproduce_mock):

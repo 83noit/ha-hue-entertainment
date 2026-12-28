@@ -22,7 +22,15 @@ from homeassistant.const import (
     EVENT_HOMEASSISTANT_STOP,
     Platform,
 )
-from homeassistant.core import CoreState, Event, HassJob, HomeAssistant, ServiceCall, callback
+from homeassistant.core import (
+    CoreState,
+    Event,
+    EventStateChangedData,
+    HassJob,
+    HomeAssistant,
+    ServiceCall,
+    callback,
+)
 from homeassistant.exceptions import (
     ConfigEntryError,
     ConfigEntryNotReady,
@@ -30,6 +38,7 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.network import get_url
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
@@ -258,6 +267,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         notify=lambda: async_dispatcher_send(hass, SIGNAL_ENTERTAINMENT_CHANGED),
         history=history,
     )
+
+    @callback
+    def _on_light_state(event: Event[EventStateChangedData]) -> None:
+        old, new = event.data["old_state"], event.data["new_state"]
+        engine.handle_light_state(
+            event.data["entity_id"], old.state if old else None, new.state if new else None
+        )
+
+    entry.async_on_unload(async_track_state_change_event(hass, light_entities, _on_light_state))
 
     # HA-idiomatic persistent user store
     ha_store: Store[dict[str, dict]] = Store(hass, version=1, key=f"{DOMAIN}.users")

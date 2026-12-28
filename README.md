@@ -60,7 +60,8 @@ Home Assistant OS and the official container image include.
 - **Zero-config pairing** — config flow walks you through light selection and TV pairing
 - **Adaptive rate control** — round-robin drain loop with per-light coalescing ensures the Zigbee radio is never overloaded
 - **Dynamic transitions** — fade duration automatically matches the update interval for smooth colour changes, and is short for cuts
-- **State snapshot/restore** — lights return to their previous state when entertainment mode ends
+- **State snapshot/restore** — the lights a session changed return to their previous state when it ends
+- **Your switch wins** — a light switched off during a session, by hand or by an automation, stays off until it is switched on again or the next session starts
 - **Watchdog** — auto-stops if the TV disconnects or stops sending frames
 - **Classic mode fallback** — if the TV drives lights over plain REST instead of streaming, they still follow
 - **No port juggling on HA 2026.8+** — when Home Assistant listens on port 80 the Hue API rides on HA's own web server

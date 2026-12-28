@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import struct
 import time
 from collections.abc import Callable
@@ -40,10 +41,14 @@ from .const import (
     RESTORE_TRANSITION,
     RETRY_MAX,
     RETRY_MIN,
+    STATE_REPORT_DELAY,
 )
 from .history import EventHistory
 
-STATE_UNAVAILABLE = "unavailable"  # homeassistant.const, inlined so the module imports without HA
+# homeassistant.const, inlined so the module imports without HA
+STATE_ON = "on"
+STATE_OFF = "off"
+STATE_UNAVAILABLE = "unavailable"
 
 # V1 protocol sizes (not in const.py — only used here)
 _V1_HEADER_SIZE = 16
@@ -97,6 +102,20 @@ class LightMapping:
     unavailable_logged: bool = False
     # Likewise for a light that does not answer
     slow_logged: bool = False
+    # Sent a command in this session: only then is there something to restore
+    touched: bool = False
+    # Switched off by somebody else during this session: left alone until it is
+    # switched on again, and not restored
+    switched_off: bool = False
+    # A command is under way
+    sending: bool = False
+    # Until when an "off" (or, for a light switched off, an "on") may be our doing
+    off_is_ours_until: float = 0.0
+    on_is_ours_until: float = 0.0
+    # Until when the last command that lights it may still reach it
+    lands_until: float = 0.0
+    # Reported on, while that could be our doing: looked at again afterwards
+    seen_on: bool = False
 
     def forget_colour(self) -> None:
         """Take the light's colour as unknown, so that the next frame is sent.
@@ -505,6 +524,7 @@ class EntertainmentEngine:
             "seconds_since_last_frame": (
                 round(time.monotonic() - self.last_frame_time, 1) if self.last_frame_time else None
             ),
+            "switched_off_lights": [m.entity_id for m in self._mappings.values() if m.switched_off],
             "unavailable_lights": [
                 m.entity_id for m in self._mappings.values() if m.unavailable_logged
             ],
@@ -643,14 +663,19 @@ class EntertainmentEngine:
         if self._restoring is not None:
             # The previous session's restore hasn't landed yet: the lights
             # still show stream colours, so its target is the real "before".
-            states = self._restoring
+            before = {state.entity_id: state for state in self._restoring}
             _LOGGER.debug("Restore in flight; reusing its target as the snapshot")
         else:
-            states = [
-                state
-                for mapping in self._mappings.values()
-                if (state := self._hass.states.get(mapping.entity_id)) is not None
-            ]
+            before = {}
+        states = []
+        for mapping in self._mappings.values():
+            # A light on its way back must be restored even if this session
+            # never sends it anything.
+            mapping.touched = mapping.entity_id in before
+            mapping.switched_off = mapping.sending = mapping.seen_on = False
+            state = before.get(mapping.entity_id) or self._hass.states.get(mapping.entity_id)
+            if state is not None:
+                states.append(state)
         self._saved_states = states
         self._reset_mappings()
         # The session's totals start here: the drain loop also counts classic
@@ -694,8 +719,19 @@ class EntertainmentEngine:
         # drain loop (and start its own), no leftover snapshot, and the
         # restore target already in `_restoring`, so that its own "before" is
         # the real one and not the stream's colours.
+        # A light switched off by somebody else that a command under way may
+        # switch on again is still owed our "off".
+        relit = [
+            m.entity_id
+            for m in self._mappings.values()
+            if m.switched_off and (m.sending or m.dirty)
+        ]
         drain = self._detach_drain_loop()
-        saved = self._saved_states
+        # Only what this session changed and nobody has taken over since
+        others = {m.entity_id for m in self._mappings.values() if m.switched_off or not m.touched}
+        saved = [state for state in self._saved_states or () if state.entity_id not in others]
+        for mapping in self._mappings.values():
+            mapping.switched_off = False
         self._saved_states = None
         token = None
         if saved:
@@ -711,7 +747,7 @@ class EntertainmentEngine:
         # half-way and the lights staying as the stream left them. Once begun
         # it always runs to its (bounded) end.
         self._teardown_task = asyncio.Task(
-            self._async_teardown(drain, saved, token),
+            self._async_teardown(drain, relit, saved, token),
             loop=asyncio.get_running_loop(),
             eager_start=True,
         )
@@ -734,6 +770,11 @@ class EntertainmentEngine:
         self._drain_task = None
         self._drain_token = None  # tells that loop to stop, should the cancel get lost
         self._drain_running = False
+        # Its commands end without a word (see _send_command)
+        latest = time.monotonic() + DRAIN_STOP_TIMEOUT + STATE_REPORT_DELAY
+        for mapping in self._mappings.values():
+            mapping.sending = False
+            mapping.off_is_ours_until = min(mapping.off_is_ours_until, latest)
         return drain
 
     async def async_shutdown(self) -> None:
@@ -776,7 +817,11 @@ class EntertainmentEngine:
             await self._async_drain_stopped(drain)
 
     async def _async_teardown(
-        self, drain: asyncio.Task[None] | None, saved: list[State] | None, token: object
+        self,
+        drain: asyncio.Task[None] | None,
+        relit: list[str],
+        saved: list[State] | None,
+        token: object,
     ) -> None:
         """End of a session: wait for its drain loop to stop, then put the lights back."""
         if drain is not None:
@@ -788,6 +833,8 @@ class EntertainmentEngine:
                 if self._restore_token is token:
                     self._call_off_restore()
                 raise
+        if relit and not self._active:
+            await self._async_switch_off(relit)
         if not saved or self._restore_token is not token:
             # Nothing to put back; or a later teardown has taken this restore
             # over; or release() called it off.
@@ -814,8 +861,22 @@ class EntertainmentEngine:
                 self._restore_token = None
                 self._restoring = None
 
+    async def _async_switch_off(self, entity_ids: list[str]) -> None:
+        """Switch lights off, best effort and within COMMAND_TIMEOUT."""
+        self._expect_off(COMMAND_TIMEOUT)
+        try:
+            await asyncio.wait_for(
+                self._hass.services.async_call(
+                    "light", "turn_off", {"entity_id": entity_ids}, blocking=True
+                ),
+                timeout=COMMAND_TIMEOUT,
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("Could not switch off %s", entity_ids, exc_info=True)
+
     async def _async_restore(self, saved: list[State]) -> None:
         """Put the lights back, best effort and within RESTORE_TIMEOUT."""
+        self._expect_off(RESTORE_TIMEOUT)
         try:
             await asyncio.wait_for(
                 async_reproduce_state(
@@ -834,7 +895,15 @@ class EntertainmentEngine:
         except Exception as err:  # noqa: BLE001 — best effort (e.g. ZHA already down at shutdown)
             _LOGGER.warning("Could not restore %d lights: %s", len(saved), err)
             return
+        finally:
+            self._expect_off(RESTORE_TRANSITION)
         _LOGGER.info("Restored %d lights to pre-entertainment state", len(saved))
+
+    def _expect_off(self, seconds: float) -> None:
+        """A light that goes off within this time (and its report's delay) does so for us."""
+        until = time.monotonic() + seconds + STATE_REPORT_DELAY
+        for mapping in self._mappings.values():
+            mapping.off_is_ours_until = max(mapping.off_is_ours_until, until)
 
     def _call_off_restore(self) -> None:
         """Forget the restore target and stop a restore on its way."""
@@ -1125,7 +1194,7 @@ class EntertainmentEngine:
                     if not self._light_available(mapping):
                         mapping.forget_colour()
                         continue
-                    sent_any = True
+                    sent_any = mapping.touched = mapping.sending = True
                     self._total_commands_sent += 1
                     self._window_commands += 1
                     now = time.monotonic()
@@ -1195,6 +1264,13 @@ class EntertainmentEngine:
     ) -> None:
         """Send one command, wait for the light to have taken it, note how it went."""
         sent = False
+        turns_off = service == "turn_off" or data.get("brightness", 255) < BLACK_BELOW
+        fade = float(data.get("transition") or 0)
+        if turns_off:
+            # For as long as it may take; from its end on, set again below
+            mapping.off_is_ours_until = math.inf
+        if mapping.switched_off:
+            mapping.on_is_ours_until = math.inf
         try:
             await self._hass.services.async_call("light", service, data, blocking=True)
             sent = True
@@ -1202,6 +1278,18 @@ class EntertainmentEngine:
             _LOGGER.debug("Failed to update %s", mapping.entity_id, exc_info=True)
         finally:
             if self._drain_token is token:  # else the light is the next loop's
+                now = time.monotonic()
+                mapping.sending = False
+                if turns_off:
+                    mapping.off_is_ours_until = now + fade + STATE_REPORT_DELAY
+                else:
+                    mapping.lands_until = now + STATE_REPORT_DELAY
+                if mapping.switched_off:
+                    mapping.on_is_ours_until = now + STATE_REPORT_DELAY
+                    if not turns_off:
+                        # It was on its way when the light was switched off,
+                        # and has just switched it on again
+                        self._queue_off(mapping)
                 if sent:
                     if mapping.failures or mapping.slow_logged:
                         self._history.add(f"{mapping.entity_id} takes commands again")
@@ -1217,6 +1305,11 @@ class EntertainmentEngine:
                     mapping.retry_at = time.monotonic() + delay
                 self._wake.set()
 
+    def _queue_off(self, mapping: LightMapping) -> None:
+        mapping.pending_data = {"entity_id": mapping.entity_id, "_service": "turn_off"}
+        mapping.explicit_transition = mapping.dirty = True
+        self._wake.set()
+
     def _light_available(self, mapping: LightMapping) -> bool:
         """Skip lights HA reports as unavailable (a blocking call would stall the loop)."""
         state = self._hass.states.get(mapping.entity_id)
@@ -1231,6 +1324,63 @@ class EntertainmentEngine:
             self._history.add(f"{mapping.entity_id} is available again")
             mapping.unavailable_logged = False
         return True
+
+    @callback
+    def handle_light_state(self, entity_id: str, old: str | None, new: str | None) -> None:
+        """A light's state changed: notice when somebody else switches it off or on.
+
+        During a session, a light switched off by hand, by a remote or by an
+        automation is left alone until it is switched on again.
+
+        Who did it can't be read from the event: Home Assistant attributes
+        what a light reports within 5 s of a command to that command, and a
+        session sends them all the time. So it goes by what was sent: an
+        "off" is somebody else's unless one of ours is under way or recent.
+
+        A colour sent just before may still switch the light on again, so it
+        gets an "off" of our own after it. An "on" meanwhile may be that
+        colour's; a light still on afterwards was switched on by somebody.
+
+        From "on" only: a light that was unavailable has lost its power, and
+        nobody switched it off here.
+        """
+        if not self._active or self._releasing:
+            return
+        now = time.monotonic()
+        for mapping in self._mappings.values():
+            if mapping.entity_id != entity_id:
+                continue
+            if old == STATE_UNAVAILABLE:
+                mapping.forget_colour()  # back from a power cut in whatever colour
+            if new != STATE_ON and mapping.switched_off:
+                mapping.seen_on = False
+            elif new == STATE_OFF and old == STATE_ON:
+                if now < mapping.off_is_ours_until:
+                    continue
+                mapping.switched_off = True
+                mapping.dirty = False
+                mapping.pending_data = None
+                # What is under way will switch it on: see _send_command
+                mapping.on_is_ours_until = math.inf if mapping.sending else mapping.lands_until
+                if not mapping.sending and now < mapping.lands_until:
+                    self._queue_off(mapping)
+                _LOGGER.info("%s was switched off; leaving it alone", entity_id)
+                self._history.add(f"{entity_id} switched off by somebody else")
+            elif new == STATE_ON and mapping.switched_off:
+                mapping.seen_on = True
+                self._left_alone(mapping)
+
+    def _left_alone(self, mapping: LightMapping) -> bool:
+        """Whether a light is switched off by somebody else, and not on again."""
+        if not mapping.switched_off:
+            return False
+        if not mapping.seen_on or time.monotonic() < mapping.on_is_ours_until:
+            return True
+        mapping.switched_off = mapping.seen_on = False
+        mapping.forget_colour()
+        _LOGGER.info("%s was switched on; it follows again", mapping.entity_id)
+        self._history.add(f"{mapping.entity_id} switched on again")
+        return False
 
     def handle_light_command(self, light_id: int, body: dict[str, Any]) -> None:
         """Apply a v1 ``PUT /lights/{id}/state`` body (TV classic mode).
@@ -1248,7 +1398,7 @@ class EntertainmentEngine:
             # so there's nothing worth buffering.
             return
         mapping = self._mappings.get(light_id)
-        if mapping is None:
+        if mapping is None or self._left_alone(mapping):
             return
         data = _v1_state_to_service_data(body)
         if not data:
@@ -1279,7 +1429,7 @@ class EntertainmentEngine:
         on the measured interval between commands to each light.
         """
         mapping = self._mappings.get(channel.channel_id)
-        if not mapping:
+        if not mapping or self._left_alone(mapping):
             return
         if not self._active and mapping.dirty and mapping.explicit_transition:
             # No session, and a classic command is waiting in this slot: a

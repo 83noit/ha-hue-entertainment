@@ -70,6 +70,11 @@ RETRY_MAX = 30.0
 # longer than that to answer; this is for those whose service returns at once.
 MIN_COMMAND_INTERVAL = 0.1
 
+# How long after a command (and its fade) a light may still report the state
+# that command, or one before it, gave it. An "off" reported later than that
+# after our own last one is somebody else's.
+STATE_REPORT_DELAY = 3.0
+
 # Entertainment lifecycle
 FRAME_WATCHDOG_INTERVAL = 2.0  # seconds between watchdog polls
 FRAME_TIMEOUT = 10.0  # seconds of silence before auto-stop (a real bridge's value)
