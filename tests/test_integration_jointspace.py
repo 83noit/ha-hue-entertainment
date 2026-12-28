@@ -785,3 +785,31 @@ async def test_sessions_start_when_the_entry_was_set_up_before_home_assistant_ra
     hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
     await until(lambda: hass.states.get(status).state == "streaming")
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_diagnostics_tell_what_happened_without_the_tv_address(
+    hass: HomeAssistant, tv
+) -> None:
+    from custom_components.hue_entertainment.diagnostics import (  # noqa: PLC0415
+        async_get_config_entry_diagnostics,
+    )
+
+    async_mock_service(hass, "light", "turn_on")
+    entry = await setup(hass, tv_entry(tv))
+    _, status = sensors(hass, entry)
+    show(tv, RED)
+    await until(lambda: hass.states.get(status).state == "streaming")
+    show(tv, BLACK)
+    await until(lambda: hass.states.get(status).state == "idle")
+    await tv.stop()
+    poller = entry.runtime_data.poller
+    await until(lambda: poller.stats["consecutive_failures"])
+    poller._last_error = "TVUnreachable: http://127.0.0.1:1925/6/system"
+    diag = await async_get_config_entry_diagnostics(hass, entry)
+    events = [event.split(" ", 1)[1] for event in diag["events"]]
+    assert events[0] == "session started"
+    assert events[1].startswith("session ended (picture black): ")
+    assert events[2].startswith("TV lost (TV")
+    assert diag["jointspace"]["last_error"] == "TVUnreachable: http://**REDACTED**:1925/6/system"
+    assert "127.0.0.1" not in str(diag)
+    assert await hass.config_entries.async_unload(entry.entry_id)

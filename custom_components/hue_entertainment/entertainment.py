@@ -29,6 +29,7 @@ from .const import (
     DEFAULT_SETTLE_SECONDS,
     DEFAULT_YIELD_SECONDS,
     DRAIN_STOP_TIMEOUT,
+    FRAME_GAP,
     HUESTREAM_CHANNEL_SIZE,
     HUESTREAM_HEADER,
     HUESTREAM_HEADER_SIZE,
@@ -40,6 +41,7 @@ from .const import (
     RETRY_MAX,
     RETRY_MIN,
 )
+from .history import EventHistory
 
 STATE_UNAVAILABLE = "unavailable"  # homeassistant.const, inlined so the module imports without HA
 
@@ -315,8 +317,10 @@ class EntertainmentEngine:
         hass: HomeAssistant,
         light_mappings: list[LightMapping],
         notify: Callable[[], None] | None = None,
+        history: EventHistory | None = None,
     ) -> None:
         self._hass = hass
+        self._history = history or EventHistory()
         # v1 frames and classic-mode PUTs address lights by their v1 light id
         # (``LightMapping.channel_id``, 1-based in production). v2 frames carry
         # the index into the entertainment configuration's channel list,
@@ -452,6 +456,8 @@ class EntertainmentEngine:
             # detect silence. Once forcing a release, this deliberately stops:
             # pretending the frames went silent is what makes the *existing*
             # watchdog tear the session down for us — see async_release().
+            if self._active and (gap := now - self.last_frame_time) >= FRAME_GAP:
+                self._history.add(f"no colours for {gap:.1f} s")
             self.last_frame_time = now
 
         self._total_frames_received += 1
@@ -654,9 +660,10 @@ class EntertainmentEngine:
         self.last_frame_time = time.monotonic()
         self._notify()
         self._ensure_drain_task()
+        self._history.add("session started")
         _LOGGER.info("Snapshotted %d light states for restore", len(states))
 
-    async def async_restore_lights(self) -> None:
+    async def async_restore_lights(self, reason: str = "stopped") -> None:
         """Restore lights to their pre-entertainment state (idempotent).
 
         Flips `_active` and notifies listeners *before* attempting the
@@ -676,6 +683,10 @@ class EntertainmentEngine:
             # need the lights back, use async_shutdown().
             return
         self._active = False
+        self._history.add(
+            f"session ended ({reason}): {self._total_frames_received} frames, "
+            f"{self._total_commands_sent} commands"
+        )
         self._cancel_release()
         # Everything that belongs to the session that is ending is taken off
         # the engine here, before the first wait. A new session may start
@@ -756,7 +767,7 @@ class EntertainmentEngine:
             if was_running:
                 self._notify()
         try:
-            await self.async_restore_lights()
+            await self.async_restore_lights("unloaded, or Home Assistant stopping")
         except Exception:  # noqa: BLE001 — logged by the teardown itself
             _LOGGER.debug("Teardown failed during shutdown", exc_info=True)
         while pending := {task for task in self._teardowns if not task.done()}:
@@ -815,6 +826,7 @@ class EntertainmentEngine:
                 timeout=RESTORE_TIMEOUT,
             )
         except TimeoutError:
+            self._history.add("restoring the lights timed out")
             _LOGGER.warning(
                 "Restoring %d lights timed out after %.1fs", len(saved), RESTORE_TIMEOUT
             )
@@ -898,6 +910,7 @@ class EntertainmentEngine:
         self._cancel_pause()
         self._reset_mappings()
         resolved = seconds if seconds > 0 else DEFAULT_YIELD_SECONDS
+        self._history.add(f"paused for {resolved:g} s")
         self._paused_until = time.monotonic() + resolved
         self._notify()
         self._pause_cancel = async_call_later(self._hass, resolved, self._on_pause_expired)
@@ -969,6 +982,7 @@ class EntertainmentEngine:
         self._cancel_pause()
         self._reset_mappings()
         resolved = seconds if seconds > 0 else DEFAULT_YIELD_SECONDS
+        self._history.add("released")
         self._saved_states = None  # nothing to restore — the caller's new state IS correct
         # ...and that holds for a restore the previous session's end has
         # already begun: left alone it would land after the caller's sweep
@@ -1132,6 +1146,7 @@ class EntertainmentEngine:
                         return
                     if not call.done() and not mapping.slow_logged:
                         mapping.slow_logged = True
+                        self._history.add(f"{mapping.entity_id} does not answer")
                         _LOGGER.warning(
                             "%s has not answered a command for %g s; "
                             "going on with the other lights until it does",
@@ -1188,12 +1203,16 @@ class EntertainmentEngine:
         finally:
             if self._drain_token is token:  # else the light is the next loop's
                 if sent:
+                    if mapping.failures or mapping.slow_logged:
+                        self._history.add(f"{mapping.entity_id} takes commands again")
                     mapping.failures = 0
                     mapping.slow_logged = False
                 elif not explicit:
                     # Again with the next frame, but not at 25 fps
                     mapping.forget_colour()
                     delay = min(RETRY_MIN * 2 ** min(mapping.failures, 10), RETRY_MAX)
+                    if not mapping.failures:
+                        self._history.add(f"{mapping.entity_id} failed to take a command")
                     mapping.failures += 1
                     mapping.retry_at = time.monotonic() + delay
                 self._wake.set()
@@ -1204,10 +1223,12 @@ class EntertainmentEngine:
         if state is not None and state.state == STATE_UNAVAILABLE:
             if not mapping.unavailable_logged:
                 _LOGGER.warning("%s is unavailable; skipping until it returns", mapping.entity_id)
+                self._history.add(f"{mapping.entity_id} is unavailable")
                 mapping.unavailable_logged = True
             return False
         if mapping.unavailable_logged:
             _LOGGER.info("%s is available again", mapping.entity_id)
+            self._history.add(f"{mapping.entity_id} is available again")
             mapping.unavailable_logged = False
         return True
 

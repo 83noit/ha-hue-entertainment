@@ -73,6 +73,7 @@ MIN_COMMAND_INTERVAL = 0.1
 # Entertainment lifecycle
 FRAME_WATCHDOG_INTERVAL = 2.0  # seconds between watchdog polls
 FRAME_TIMEOUT = 10.0  # seconds of silence before auto-stop (a real bridge's value)
+FRAME_GAP = 2.0  # seconds without frames from which a pause is kept in the event history
 RESTORE_TRANSITION = 1.5  # seconds for light transition on restore
 RESTORE_TIMEOUT = RESTORE_TRANSITION * 4  # bound on async_reproduce_state; a light that never
 # answers must not hang teardown — see EntertainmentEngine.async_restore_lights

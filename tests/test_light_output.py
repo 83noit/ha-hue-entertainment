@@ -391,3 +391,41 @@ async def test_classic_commands_keep_the_distance_too(monkeypatch):
     assert len(lights.calls) == 1
     await asyncio.sleep(0.06)
     assert [call["service"] for call in lights.calls] == ["turn_on", "turn_off"]
+
+
+# ---------------------------------------------------------------------------
+# The event history
+# ---------------------------------------------------------------------------
+
+
+def _events(engine: EntertainmentEngine) -> list[str]:
+    return [event.split(" ", 1)[1] for event in engine._history.as_list()]
+
+
+async def test_history_has_changes_only(quick_timeout, monkeypatch):
+    monkeypatch.setattr(_ent, "RETRY_MIN", 0)
+    engine, lights = await _session()
+    lights.failing.add("light.1")
+    for level in (50, 100, 150):
+        await _grey(engine, level)
+    lights.failing.clear()
+    for level in (50, 100):
+        await _grey(engine, level)
+    engine.last_frame_time -= 3
+    await _grey(engine, 200)
+    await engine.async_restore_lights("stream closed")
+    assert _events(engine) == [
+        "session started",
+        "light.1 failed to take a command",
+        "light.1 takes commands again",
+        "no colours for 3.0 s",
+        "session ended (stream closed): 6 frames, 6 commands",
+    ]
+
+
+def test_history_keeps_the_latest():
+    history = _ent.EventHistory()
+    for number in range(100):
+        history.add(str(number))
+    events = [event.split(" ", 1)[1] for event in history.as_list()]
+    assert events == [str(number) for number in range(36, 100)]

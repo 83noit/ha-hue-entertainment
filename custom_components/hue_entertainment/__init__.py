@@ -63,6 +63,7 @@ from .const import (
 from .discovery import HueBridgeDiscovery
 from .entertainment import EntertainmentEngine, FrameMailbox, LightMapping
 from .ha_http import async_get_http_host, resolve_use_ha_http
+from .history import EventHistory
 from .hue_api import HueAPIServer
 from .jointspace import JointSpaceClient, JointSpacePoller
 from .user_store import UserStore
@@ -164,6 +165,7 @@ class HueEntertainmentData:
     user_store: UserStore
     mailbox: FrameMailbox
     cancel_watchdog: Callable[[], None]
+    history: EventHistory
     poller: JointSpacePoller | None = None
     poller_task: asyncio.Task | None = None
 
@@ -249,8 +251,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         for i, entity_id in enumerate(light_entities)
     ]
 
+    history = EventHistory()
     engine = EntertainmentEngine(
-        hass, mappings, notify=lambda: async_dispatcher_send(hass, SIGNAL_ENTERTAINMENT_CHANGED)
+        hass,
+        mappings,
+        notify=lambda: async_dispatcher_send(hass, SIGNAL_ENTERTAINMENT_CHANGED),
+        history=history,
     )
 
     # HA-idiomatic persistent user store
@@ -315,7 +321,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         # (as a real bridge does) instead of waiting for the frame watchdog.
         if reason == "closed" and engine.is_active:
             entry.async_create_background_task(
-                hass, _on_entertainment_stop(), name=f"{DOMAIN}_dtls_closed"
+                hass, _on_entertainment_stop("stream closed"), name=f"{DOMAIN}_dtls_closed"
             )
 
     dtls_server = (
@@ -349,7 +355,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             watchdog_task.cancel()
         watchdog_task = None
 
-    async def _async_stop_entertainment_session() -> None:
+    async def _async_stop_entertainment_session(reason: str) -> None:
         """Tear down a session: clear the API-side flags and restore lights.
 
         Shared by every path that can end a session — the API-driven stop
@@ -367,7 +373,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         # right away instead of sitting in the old read loop until it idles out.
         if dtls_server is not None:
             dtls_server.abort_session()
-        await engine.async_restore_lights()
+        await engine.async_restore_lights(reason)
 
     async def _frame_watchdog() -> None:
         try:
@@ -383,14 +389,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
                     # release() grace period over and the TV didn't comply:
                     # tear down now rather than after a full FRAME_TIMEOUT.
                     _LOGGER.info("Release grace period over, ending the session")
-                    await _async_stop_entertainment_session()
+                    await _async_stop_entertainment_session("released")
                     continue
                 elapsed = time.monotonic() - engine.last_frame_time
                 if elapsed > FRAME_TIMEOUT:
                     _LOGGER.warning(
                         "No entertainment frames for %.1f seconds, auto-stopping", elapsed
                     )
-                    await _async_stop_entertainment_session()
+                    await _async_stop_entertainment_session("no more colours")
         except asyncio.CancelledError:
             pass
 
@@ -411,6 +417,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             # "before" snapshot stays; listeners learn the new owner.
             if dtls_server is not None:
                 dtls_server.abort_session()
+            history.add("session taken over by another client")
             async_dispatcher_send(hass, SIGNAL_ENTERTAINMENT_CHANGED)
         session_owner = username
         await engine.async_snapshot_lights()
@@ -420,11 +427,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
                 hass, _frame_watchdog(), name=f"{DOMAIN}_frame_watchdog"
             )
 
-    async def _on_entertainment_stop() -> None:
+    async def _on_entertainment_stop(reason: str = "stop request") -> None:
         nonlocal held_session_owner
         held_session_owner = None
         _cancel_watchdog()
-        await _async_stop_entertainment_session()
+        await _async_stop_entertainment_session(reason)
 
     api_server.set_entertainment_callbacks(_on_entertainment_start, _on_entertainment_stop)
     # TV "classic" mode (no DTLS stream): per-light REST commands follow the
@@ -441,6 +448,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         user_store=user_store,
         mailbox=mailbox,
         cancel_watchdog=_cancel_watchdog,
+        history=history,
     )
 
     if not bridge:
@@ -456,8 +464,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             _option(entry, CONF_TV_POSITIONS) or {},
             handle_channels=engine.handle_channels,
             start_session=lambda: _on_entertainment_start(INPUT_JOINTSPACE),
-            stop_session=_on_entertainment_stop,
+            stop_session=lambda: _on_entertainment_stop("picture black"),
             is_active=lambda: engine.is_active,
+            history=history,
         )
 
     def _start_poller() -> None:

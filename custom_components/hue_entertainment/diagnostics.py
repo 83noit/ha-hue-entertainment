@@ -44,6 +44,7 @@ async def async_get_config_entry_diagnostics(
         "engine": data.engine.stats,
         "dtls": {"frames_coalesced_in_mailbox": data.mailbox.coalesced},
         "jointspace": None if data.poller is None else _without_host(entry, data.poller.stats),
+        "events": data.history.as_list(),
     }
 
 

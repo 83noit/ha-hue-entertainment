@@ -54,6 +54,7 @@ from typing import Any
 
 from .const import COLOR_SPACE_RGB, FRAME_TIMEOUT
 from .entertainment import ChannelColor
+from .history import EventHistory
 
 # Imported here, when the module itself is loaded (off the event loop in Home
 # Assistant), not at first use. Only the client needs it: without the library
@@ -597,7 +598,9 @@ class JointSpacePoller:
         start_session: Callable[[], Awaitable[None]],
         stop_session: Callable[[], Awaitable[None]],
         is_active: Callable[[], bool],
+        history: EventHistory | None = None,
     ) -> None:
+        self._history = history or EventHistory()
         self._client = client
         self._entity_ids = list(entity_ids)
         self._positions = [positions.get(entity_id) for entity_id in entity_ids]
@@ -667,6 +670,7 @@ class JointSpacePoller:
         self._armed = True
         self._non_black = 0
         _LOGGER.info("TV input armed again (%s)", reason)
+        self._history.add(f"TV input armed again ({reason})")
 
     async def run(self) -> None:
         """Poll until cancelled."""
@@ -751,6 +755,7 @@ class JointSpacePoller:
         if self._silent_since is None:
             self._silent_since = now
         if self._failure_streak == 1:
+            self._history.add(f"TV lost ({type(err).__name__})")
             if isinstance(err, TVAuthError):
                 _LOGGER.error(
                     "The TV refused the stored credentials (%s); pair again from the "
@@ -769,6 +774,7 @@ class JointSpacePoller:
         self._polls += 1
         if self._failure_streak:
             _LOGGER.info("TV answering again after %d failed polls", self._failure_streak)
+            self._history.add(f"TV answers again after {self._failure_streak} failed polls")
             self._failure_streak = 0
         self._silent_since = None
 

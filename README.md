@@ -65,7 +65,7 @@ Home Assistant OS and the official container image include.
 - **Classic mode fallback** — if the TV drives lights over plain REST instead of streaming, they still follow
 - **No port juggling on HA 2026.8+** — when Home Assistant listens on port 80 the Hue API rides on HA's own web server
 - **Resilient** — options apply without a restart, unavailable lights are skipped, bind failures are reported cleanly
-- **Diagnostics** — downloadable diagnostics (credentials and addresses redacted) and a bridge device grouping the entities
+- **Diagnostics** — downloadable diagnostics (credentials and addresses redacted, latest events listed) and a bridge device grouping the entities
 - **Pause / release** — services your automations call to coordinate Zigbee airtime, or a lighting sweep, with the bridge
 - **JointSpace source (experimental)** — for Philips TVs without the Ambilight+hue menu, Home Assistant polls the TV's Ambilight colours itself; no bridge emulation, no ports ([details](#philips-tvs-without-ambilighthue-experimental))
 
@@ -154,7 +154,7 @@ Open **Configure** on the integration card to:
   web server*; see [Port conflicts](#port-conflicts) for when each applies
 
 Changes apply immediately — no restart needed. **Download diagnostics** on the same card gives a
-redacted snapshot (paired clients, engine counters, options) to attach to bug reports.
+redacted snapshot (paired clients, engine counters, options, the latest events) to attach to bug reports.
 
 ## Port conflicts
 

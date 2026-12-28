@@ -76,6 +76,7 @@ if "hue_entertainment" not in sys.modules:
     sys.modules["hue_entertainment"] = _pkg_stub
 
 const = _load("hue_entertainment.const", "const.py")
+_load("hue_entertainment.history", "history.py")
 ent = _load("hue_entertainment.entertainment", "entertainment.py")
 
 
