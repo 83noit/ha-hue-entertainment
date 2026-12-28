@@ -34,6 +34,7 @@ from .const import (
     HUESTREAM_HEADER_SIZE,
     JUMP_BRIGHTNESS,
     JUMP_CIE,
+    MIN_COMMAND_INTERVAL,
     RESTORE_TIMEOUT,
     RESTORE_TRANSITION,
     RETRY_MAX,
@@ -83,6 +84,8 @@ class LightMapping:
     # The stream colour last sent, and since when a newer one has been waiting
     shown: dict[str, Any] | None = field(default=None, repr=False)
     waiting_since: float = 0.0
+    # When the light may be sent its next command
+    not_before: float = 0.0
     # Failed stream commands in a row, and when the next one may be sent
     failures: int = 0
     retry_at: float = 0.0
@@ -301,10 +304,10 @@ def _log_teardown_failure(task: asyncio.Task[None]) -> None:
 class EntertainmentEngine:
     """Process HueStream frames and update HA lights.
 
-    Frames arrive on the event loop at ~25fps.  The engine throttles to
-    TARGET_FPS, applies tolerance-based dedup, and writes the freshest colour
-    into a per-light slot.  A background drain loop sends one Zigbee command at
-    a time (round-robin, adaptive rate) so the radio is never overloaded.
+    Frames arrive on the event loop at ~25fps.  The engine applies
+    tolerance-based dedup and writes the freshest colour into a per-light slot.
+    A background drain loop sends one Zigbee command at a time (round-robin,
+    adaptive rate) so the radio is never overloaded.
     """
 
     def __init__(
@@ -603,7 +606,7 @@ class EntertainmentEngine:
             m.pending_data = None
             m.forget_colour()
             m.failures = 0
-            m.retry_at = 0.0
+            m.retry_at = m.not_before = 0.0
 
     def _ensure_drain_task(self) -> None:
         if not self._drain_running:
@@ -1026,6 +1029,8 @@ class EntertainmentEngine:
         Sends one blocking service call, waits for ZHA to complete (within
         limits), then moves to the next dirty light.  This naturally adapts to the Zigbee radio's
         throughput — no timer to tune.  Lights always get the most recent colour.
+        For lights whose service call returns before the light has the command
+        there is only the floor of MIN_COMMAND_INTERVAL.
         """
         mappings = list(self._mappings.values())
         idle_since: float | None = None
@@ -1080,7 +1085,9 @@ class EntertainmentEngine:
                         if not in_flight[mapping.channel_id].done():
                             continue  # keeps its slot; the end of the call wakes the loop
                         del in_flight[mapping.channel_id]
-                    due = 0.0 if mapping.explicit_transition else mapping.retry_at
+                    due = mapping.not_before
+                    if not mapping.explicit_transition:
+                        due = max(due, mapping.retry_at)
                     if time.monotonic() < due:
                         # Keeps its slot, where newer colours replace this one
                         next_due = due if next_due is None else min(next_due, due)
@@ -1115,6 +1122,7 @@ class EntertainmentEngine:
                     else:
                         mapping.shown = None
                     mapping.last_sent = now
+                    mapping.not_before = now + MIN_COMMAND_INTERVAL
                     call = in_flight[mapping.channel_id] = asyncio.create_task(
                         self._send_command(mapping, service, data, explicit, token)
                     )

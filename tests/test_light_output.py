@@ -56,6 +56,7 @@ async def _restore_nothing(*_args, **_kwargs) -> None:
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     monkeypatch.setattr(_ent, "async_reproduce_state", _restore_nothing)
+    monkeypatch.setattr(_ent, "MIN_COMMAND_INTERVAL", 0)  # but for the tests about it
     scheduled_calls.clear()
     yield
     scheduled_calls.clear()
@@ -350,3 +351,43 @@ async def test_classic_loop_does_not_go_idle_under_a_hanging_command(quick_timeo
     gate.set()
     await asyncio.sleep(0.15)
     assert engine.status == "idle" and lights.finished == ["light.1"]
+
+
+# ---------------------------------------------------------------------------
+# A light service that returns at once
+# ---------------------------------------------------------------------------
+
+
+async def test_commands_to_a_light_keep_a_minimum_distance(monkeypatch):
+    monkeypatch.setattr(_ent, "MIN_COMMAND_INTERVAL", 0.05)
+    engine, lights = await _session(2)
+    start = asyncio.get_running_loop().time()
+    for turn in range(40):
+        for light in (1, 2):
+            await _grey(engine, 200 if turn % 2 else 100, light=light, wait=0)
+        await asyncio.sleep(0.005)
+    elapsed = asyncio.get_running_loop().time() - start
+    for light in ("light.1", "light.2"):
+        assert 3 <= len(lights.to(light)) <= elapsed / 0.05 + 1
+
+
+async def test_last_colour_before_a_still_picture_is_not_lost_to_the_distance(monkeypatch):
+    monkeypatch.setattr(_ent, "MIN_COMMAND_INTERVAL", 0.05)
+    engine, lights = await _session()
+    for level in (50, 100, 250):
+        await _grey(engine, level, wait=0.005)
+    assert [call["brightness"] for call in lights.calls] == [50]
+    await asyncio.sleep(0.08)  # no other frame
+    assert [call["brightness"] for call in lights.calls] == [50, 250]
+
+
+async def test_classic_commands_keep_the_distance_too(monkeypatch):
+    monkeypatch.setattr(_ent, "MIN_COMMAND_INTERVAL", 0.05)
+    engine, lights = await _session()
+    engine.handle_light_command(1, {"on": True})
+    await asyncio.sleep(0.01)
+    engine.handle_light_command(1, {"on": False})
+    await asyncio.sleep(0.01)
+    assert len(lights.calls) == 1
+    await asyncio.sleep(0.06)
+    assert [call["service"] for call in lights.calls] == ["turn_on", "turn_off"]

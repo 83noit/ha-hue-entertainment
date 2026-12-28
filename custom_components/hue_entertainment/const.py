@@ -66,8 +66,9 @@ COMMAND_TIMEOUT = 2.0
 RETRY_MIN = 1.0
 RETRY_MAX = 30.0
 
-# Target frame rate for light updates (Zigbee can't do much more)
-TARGET_FPS = 15
+# Least time between two commands to one light, in seconds. Zigbee lights take
+# longer than that to answer; this is for those whose service returns at once.
+MIN_COMMAND_INTERVAL = 0.1
 
 # Entertainment lifecycle
 FRAME_WATCHDOG_INTERVAL = 2.0  # seconds between watchdog polls

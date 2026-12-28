@@ -130,7 +130,8 @@ async def test_stray_frame_leaves_nothing_for_the_next_session():
     await engine.async_shutdown()
 
 
-async def test_frames_of_a_session_are_sent_as_before_alongside_classic_commands():
+async def test_frames_of_a_session_are_sent_as_before_alongside_classic_commands(monkeypatch):
+    monkeypatch.setattr(_ent, "MIN_COMMAND_INTERVAL", 0)
     engine, calls = _engine()
     await engine.async_snapshot_lights()
     _frame(engine, RED)

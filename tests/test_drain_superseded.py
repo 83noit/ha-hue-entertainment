@@ -102,6 +102,7 @@ async def _settle(turns: int = 10) -> None:
 @pytest.fixture(autouse=True)
 def _fast_and_clean(monkeypatch):
     monkeypatch.setattr(_ent, "DRAIN_STOP_TIMEOUT", 0.05)
+    monkeypatch.setattr(_ent, "MIN_COMMAND_INTERVAL", 0)
     monkeypatch.setattr(_ent, "async_reproduce_state", _restore_nothing)
     scheduled_calls.clear()
     yield
