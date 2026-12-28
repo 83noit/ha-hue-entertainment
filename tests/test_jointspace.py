@@ -259,36 +259,9 @@ class TestColours:
         assert not js.is_black({("top", 0): (0, 0, 0), ("top", 1): (0, 8, 0)})
 
 
-class TestDeadband:
-    def test_first_colour_goes_through_as_16_bit_rgb_keyed_by_light_id(self):
-        channels = js.Deadband().filter([(255, 0, 1), None, (0, 0, 0)])
-        assert [(c.channel_id, c.r, c.g, c.b) for c in channels] == [
-            (1, 65535, 0, 257),
-            (3, 0, 0, 0),
-        ]
-
-    def test_small_changes_are_dropped(self):
-        band = js.Deadband()
-        band.filter([(100, 100, 100)])
-        assert band.filter([(107, 93, 100)]) == []
-
-    def test_one_channel_moving_enough_sends_the_light(self):
-        band = js.Deadband()
-        band.filter([(100, 100, 100), (50, 50, 50)])
-        channels = band.filter([(100, 108, 100), (50, 50, 50)])
-        assert [c.channel_id for c in channels] == [1]
-
-    def test_slow_drift_is_measured_from_the_last_colour_sent(self):
-        band = js.Deadband()
-        band.filter([(100, 100, 100)])
-        assert band.filter([(104, 100, 100)]) == []
-        assert len(band.filter([(108, 100, 100)])) == 1
-
-    def test_reset_resends_everything(self):
-        band = js.Deadband()
-        band.filter([(100, 100, 100)])
-        band.reset()
-        assert len(band.filter([(100, 100, 100)])) == 1
+def test_to_channels_gives_16_bit_rgb_keyed_by_light_id():
+    channels = js.to_channels([(255, 0, 1), None, (0, 0, 0)])
+    assert [(c.channel_id, c.r, c.g, c.b) for c in channels] == [(1, 65535, 0, 257), (3, 0, 0, 0)]
 
 
 # ---------------------------------------------------------------------------

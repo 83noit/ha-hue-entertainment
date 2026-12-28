@@ -90,10 +90,6 @@ WINDOW_HALF_WIDTH = 0.25
 
 # A sample counts as black when no channel of any pixel reaches this (of 255).
 BLACK_THRESHOLD = 8
-# A light gets a new colour only when a channel moved at least this far (of
-# 255) from the last colour sent. Measured values flicker by a few steps on a
-# still picture, and the engine's own tolerance is far below one 8-bit step.
-DEADBAND = 8
 
 type Pixel = tuple[str, int]  # (side, index on that side)
 type RGB = tuple[int, int, int]
@@ -303,28 +299,17 @@ def light_colors(pixels: dict[Pixel, RGB], resolved: list[tuple[Pixel, ...]]) ->
     return colors
 
 
-class Deadband:
-    """Turns per-light colours into engine channels, dropping insignificant changes."""
+def to_channels(colors: list[RGB | None]) -> list[ChannelColor]:
+    """Engine channels (1-based light ids, 16-bit RGB) for the lights with a colour.
 
-    def __init__(self) -> None:
-        self._sent: dict[int, RGB] = {}
-
-    def reset(self) -> None:
-        """Forget what was sent, so every light gets its next colour."""
-        self._sent.clear()
-
-    def filter(self, colors: list[RGB | None]) -> list[ChannelColor]:
-        """Channels (1-based light ids, 16-bit RGB) for the lights that changed enough."""
-        channels = []
-        for index, rgb in enumerate(colors):
-            if rgb is None:
-                continue
-            last = self._sent.get(index)
-            if last is not None and all(abs(a - b) < DEADBAND for a, b in zip(rgb, last)):
-                continue
-            self._sent[index] = rgb
-            channels.append(ChannelColor(index + 1, rgb[0] * 257, rgb[1] * 257, rgb[2] * 257))
-        return channels
+    Every colour of every sample: it is the engine that knows what each light
+    was last sent, and leaves out what changed too little.
+    """
+    return [
+        ChannelColor(index + 1, rgb[0] * 257, rgb[1] * 257, rgb[2] * 257)
+        for index, rgb in enumerate(colors)
+        if rgb is not None
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -612,7 +597,6 @@ class JointSpacePoller:
         start_session: Callable[[], Awaitable[None]],
         stop_session: Callable[[], Awaitable[None]],
         is_active: Callable[[], bool],
-        is_suppressed: Callable[[], bool],
     ) -> None:
         self._client = client
         self._entity_ids = list(entity_ids)
@@ -621,15 +605,12 @@ class JointSpacePoller:
         self._start_session = start_session
         self._stop_session = stop_session
         self._is_active = is_active
-        self._is_suppressed = is_suppressed
 
         self._topology: Topology | None = None  # None while not connected
         self._logged_topology: Topology | None = None
         self._resolved: list[tuple[Pixel, ...]] = []
-        self._deadband = Deadband()
         self._armed = True
         self._in_session = False
-        self._was_suppressed = False
         self._unexpected_logged: str | None = None
         self._non_black = 0  # consecutive non-black samples
         self._black_since: float | None = None
@@ -826,7 +807,6 @@ class JointSpacePoller:
             if self._non_black < START_SAMPLES:
                 return
             _LOGGER.info("Ambilight colours from the TV: starting a session")
-            self._deadband.reset()
             await self._start_session()
             self._in_session = True
             self._sessions += 1
@@ -836,17 +816,10 @@ class JointSpacePoller:
             await self._stop_session()
             return
 
-        if self._is_suppressed():
-            self._was_suppressed = True
-        elif self._was_suppressed:
-            # The engine drops what it is fed while paused and forgets what
-            # it had sent: give every light its colour again.
-            self._was_suppressed = False
-            self._deadband.reset()
-
-        self._handle_channels(
-            self._deadband.filter(light_colors(pixels, self._resolved)), COLOR_SPACE_RGB
-        )
+        if black:
+            # A dark screen seldom measures exactly 0
+            pixels = dict.fromkeys(pixels, (0, 0, 0))
+        self._handle_channels(to_channels(light_colors(pixels, self._resolved)), COLOR_SPACE_RGB)
 
     async def _log_processed(self) -> None:
         """All-zero colours: say whether ``processed`` differs (once per connection)."""

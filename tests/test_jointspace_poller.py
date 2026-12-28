@@ -26,7 +26,6 @@ class FakeBridge:
 
     def __init__(self) -> None:
         self.active = False
-        self.suppressed = False
         self.started = 0
         self.stopped = 0
         self.frames: list[list] = []
@@ -60,7 +59,6 @@ def _poller(tv, bridge, positions, password=None):
         start_session=bridge.start,
         stop_session=bridge.stop,
         is_active=lambda: bridge.active,
-        is_suppressed=lambda: bridge.suppressed,
     )
 
 
@@ -144,12 +142,6 @@ class TestSessions:
         await _polls(tv, 5)
         assert bridge.started == 0
 
-    async def test_unchanged_colours_are_fed_as_empty_frames(self, tv, bridge, poller):
-        """Every sample reaches the engine (liveness), with only what changed."""
-        _show(tv, RED)
-        await _until(lambda: len(bridge.frames) >= 5)
-        assert bridge.frames[1:5] == [[], [], [], []]
-
     async def test_black_in_a_session_is_fed_then_ends_it(self, tv, bridge, poller):
         _show(tv, RED)
         await _until(lambda: bridge.frames)
@@ -222,29 +214,20 @@ class TestRelease:
         assert bridge.started == 0
 
 
-class TestPause:
-    async def test_polling_and_feeding_continue_while_paused(self, tv, bridge, poller):
-        _show(tv, RED)
-        await _until(lambda: bridge.frames)
-        bridge.suppressed = True
-        frames = len(bridge.frames)
-        await _until(lambda: len(bridge.frames) >= frames + 5)
-        assert bridge.stopped == 0
+async def test_every_sample_is_fed_even_on_a_still_picture(tv, bridge, poller):
+    """It keeps the session alive, and the engine resends what did not arrive."""
+    _show(tv, RED)
+    await _until(lambda: len(bridge.frames) >= 5)
+    assert all([c.channel_id for c in frame] == [1, 2, 3] for frame in bridge.frames)
+    assert bridge.stopped == 0
 
-    async def test_every_light_gets_its_colour_again_after_a_pause(self, tv, bridge, poller):
-        """The engine dropped what it was fed meanwhile, so nothing counts as sent."""
-        _show(tv, RED)
-        await _until(lambda: bridge.frames)
-        bridge.suppressed = True
-        _show(tv, (0, 200, 0))
-        await _until(lambda: any(c.g for frame in bridge.frames for c in frame))
-        await _polls(tv, 3)
-        frames = len(bridge.frames)
-        bridge.suppressed = False
-        await _until(lambda: len(bridge.frames) >= frames + 3)
-        after = [f for f in bridge.frames[frames - 1 :] if f]
-        assert len(after) == 1
-        assert [(c.channel_id, c.g >> 8) for c in after[0]] == [(1, 200), (2, 200), (3, 200)]
+
+async def test_a_dark_screen_that_measures_a_little_is_black(tv, bridge, poller):
+    _show(tv, (200, 100, 50))
+    await _until(lambda: bridge.frames)
+    _show(tv, (7, 5, 6))
+    await _until(lambda: bridge.frames[-1][0].r < 200 * 257)
+    assert all((c.r, c.g, c.b) == (0, 0, 0) for c in bridge.frames[-1])
 
 
 class TestErrors:

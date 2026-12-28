@@ -458,7 +458,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             start_session=lambda: _on_entertainment_start(INPUT_JOINTSPACE),
             stop_session=_on_entertainment_stop,
             is_active=lambda: engine.is_active,
-            is_suppressed=lambda: engine.status in ("paused", "releasing"),
         )
 
     def _start_poller() -> None:

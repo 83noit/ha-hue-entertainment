@@ -229,6 +229,18 @@ async def test_pause_keeps_the_session_and_the_polling(hass: HomeAssistant, tv) 
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_fade_to_black_in_small_steps_turns_the_lights_off(hass: HomeAssistant, tv) -> None:
+    turn_on = async_mock_service(hass, "light", "turn_on")
+    entry = await setup(hass, tv_entry(tv))
+    show(tv, (100, 0, 0))
+    await until(lambda: any(c.data["brightness"] == 100 for c in turn_on))
+    show(tv, (12, 0, 0))
+    await until(lambda: turn_on[-1].data["brightness"] == 12)
+    show(tv, BLACK)
+    await until(lambda: turn_on[-1].data["brightness"] == 0)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_unload_stops_polling_before_restoring_the_lights(hass: HomeAssistant, tv) -> None:
     async_mock_service(hass, "light", "turn_on")
     entry = await setup(hass, tv_entry(tv))
