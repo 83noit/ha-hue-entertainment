@@ -16,7 +16,12 @@ from dtls_psk import DTLSPSKServer, OpenSSLUnavailable, load_libssl
 from homeassistant.components.network import async_get_source_ip
 from homeassistant.components.zeroconf import async_get_async_instance
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_STARTED, EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_CLOSE,
+    EVENT_HOMEASSISTANT_STARTED,
+    EVENT_HOMEASSISTANT_STOP,
+    Platform,
+)
 from homeassistant.core import CoreState, Event, HassJob, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import (
     ConfigEntryError,
@@ -274,6 +279,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         http_host=http_host,
     )
 
+    # The bridge answers from setup on, while Home Assistant may still be
+    # starting, so the TV never finds the Hue routes missing (a likely cause
+    # of its falling back to classic mode until it is rebooted). The lights
+    # are only driven once Home Assistant runs (their integrations may not be
+    # up before); a session the TV starts before that is held and begins then.
+    lights_ready = hass.state is CoreState.running
+    held_session_owner: str | None = None
+
+    def _on_frame(frame: bytes) -> None:
+        if lights_ready:
+            engine.handle_frame(frame)
+
+    def _on_light_command(light_id: int, body: dict[str, Any]) -> None:
+        if lights_ready:
+            engine.handle_light_command(light_id, body)
+
     # DTLS server — always listening; TV may probe before the REST "start" action
     def psk_lookup(identity: str) -> bytes | None:
         hex_key = api_server.get_user_psk(identity)
@@ -286,7 +307,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
     # The server delivers frames on the event loop. They go through a
     # single-slot mailbox (freshest wins), so that of a burst of frames only
     # the last one is parsed.
-    mailbox = FrameMailbox(hass.loop, engine.handle_frame)
+    mailbox = FrameMailbox(hass.loop, _on_frame)
 
     @callback
     def _on_dtls_session_end(reason: str) -> None:
@@ -374,7 +395,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             pass
 
     async def _on_entertainment_start(username: str) -> None:
-        nonlocal watchdog_task, session_owner
+        nonlocal watchdog_task, session_owner, held_session_owner
+        if not lights_ready:
+            held_session_owner = username
+            _LOGGER.info(
+                "Entertainment started by %s… before Home Assistant is running; "
+                "the lights follow once it is",
+                username[:6],
+            )
+            return
         _LOGGER.info("Entertainment started by %s…", username[:6])
         if engine.is_active and session_owner not in (None, username):
             # Another client takes over: drop the previous client's stream so
@@ -392,13 +421,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             )
 
     async def _on_entertainment_stop() -> None:
+        nonlocal held_session_owner
+        held_session_owner = None
         _cancel_watchdog()
         await _async_stop_entertainment_session()
 
     api_server.set_entertainment_callbacks(_on_entertainment_start, _on_entertainment_stop)
     # TV "classic" mode (no DTLS stream): per-light REST commands follow the
     # same Zigbee-paced drain loop.
-    api_server.set_light_command_callback(engine.handle_light_command)
+    api_server.set_light_command_callback(_on_light_command)
 
     # Runtime objects for the platforms, the options flow and diagnostics
     entry.runtime_data = HueEntertainmentData(
@@ -437,16 +468,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
                 hass, data.poller.run(), name=f"{DOMAIN}_jointspace_poller"
             )
 
-    async def _async_start(_event: Event | None = None) -> None:
-        """Start servers once HA is fully running."""
-        if dtls_server is None:
-            _start_poller()
-            _LOGGER.info(
-                "Hue Entertainment started on the JointSpace input (experimental): tv=%s, lights=%d",
-                _option(entry, CONF_TV_HOST),
-                len(light_entities),
-            )
-            return
+    async def _async_start_bridge(dtls_server: DTLSPSKServer) -> None:
+        """Start the Hue API, the DTLS server and the mDNS record."""
         try:
             await api_server.async_start()
             await dtls_server.async_start()
@@ -466,7 +489,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             raise ConfigEntryError(
                 f"Cannot start the Hue bridge servers (DTLS on :{ent_port}): {err}"
             ) from err
-        await discovery.async_start()
+        try:
+            await discovery.async_start()
+        except Exception as err:  # noqa: BLE001
+            # A TV that is paired already may well find the bridge without it
+            _LOGGER.warning(
+                "The bridge can't be announced on the network (mDNS), "
+                "so a TV may not find it: %s: %s",
+                type(err).__name__,
+                err,
+            )
         _LOGGER.info(
             "Hue Entertainment Bridge started: bridge_id=%s, http=%s:%d, dtls=:%d, lights=%d, users=%d",
             bridge_id,
@@ -476,6 +508,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             len(light_entities),
             len(user_store.users),
         )
+
+    async def _async_on_running(_event: Event | None = None) -> None:
+        """Home Assistant runs: the lights can be driven."""
+        nonlocal lights_ready, held_session_owner
+        lights_ready = True
+        if dtls_server is None:
+            _start_poller()
+            _LOGGER.info(
+                "Hue Entertainment started on the JointSpace input (experimental): tv=%s, lights=%d",
+                _option(entry, CONF_TV_HOST),
+                len(light_entities),
+            )
+            return
+        owner, held_session_owner = held_session_owner, None
+        if (
+            owner is not None
+            and api_server.entertainment_active
+            and api_server.entertainment_owner == owner
+        ):
+            await _on_entertainment_start(owner)
+
+    if dtls_server is not None:
+        # Right away, even while Home Assistant starts (see lights_ready).
+        await _async_start_bridge(dtls_server)
 
     async def _async_restore_before_stop() -> None:
         """Put the lights back while the light integrations are still running.
@@ -494,55 +550,42 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
     entry.async_on_unload(hass.async_add_shutdown_job(HassJob(_async_restore_before_stop)))
 
     async def _async_stop(event: Event) -> None:
-        """Clean up on HA shutdown: stop the servers.
+        """On HA shutdown: drop the mDNS record quietly and shut the engine down.
 
         The lights were put back by the shutdown job above. If that job did
-        not run or was cut short, the engine's shutdown at the end here
-        still tries, for what it is worth by then.
+        not run or was cut short, the engine's shutdown here still tries,
+        for what it is worth by then. The servers stay up until the close
+        event, so to the TV Home Assistant's shutdown looks like a bridge
+        losing power: no error answers and no mDNS goodbye, only silence.
+        The engine, shut down, ignores what they still deliver.
         """
         _cancel_watchdog()
         await entry.runtime_data.async_stop_poller()
-        # Stop the servers first: HA's shutdown budget is short, and if the
-        # light restore (transition) gets cut off, the ports must already be
-        # released and no new session able to start.
+        discovery.async_withdraw()
+        await engine.async_shutdown()
+
+    async def _async_close(event: Event) -> None:
+        """Last stage of HA shutdown: stop the servers."""
         if dtls_server is not None:
             await dtls_server.async_stop()
         await api_server.async_stop()
-        await discovery.async_stop()
-        await engine.async_shutdown()
         _LOGGER.info("Hue Entertainment Bridge stopped")
 
     if hass.state is CoreState.running:
-        await _async_start()
+        await _async_on_running()
     else:
+        unsub_started = hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _async_on_running)
 
-        async def _async_deferred_start(_event: Event) -> None:
-            try:
-                await _async_start()
-            except ConfigEntryNotReady as err:
-                # Too late to fail setup — surface it and let HA retry via reload.
-                _LOGGER.error("%s — reloading to retry", err)
-                hass.config_entries.async_schedule_reload(entry.entry_id)
-            except ConfigEntryError as err:
-                # Too late to fail setup here as well. The reload runs the
-                # start again inside setup, where it fails for good and the
-                # entry shows the reason instead of looking loaded.
-                _LOGGER.error("%s — reloading to report the failed setup", err)
-                hass.config_entries.async_schedule_reload(entry.entry_id)
-
-        unsub_started = hass.bus.async_listen_once(
-            EVENT_HOMEASSISTANT_STARTED, _async_deferred_start
-        )
-
-        def _cancel_deferred_start() -> None:
+        def _cancel_on_running() -> None:
             # A fired one-shot listener has already removed itself; removing it
             # again makes HA log "Unable to remove unknown job listener".
             if hass.state is not CoreState.running:
                 unsub_started()
 
-        entry.async_on_unload(_cancel_deferred_start)
+        entry.async_on_unload(_cancel_on_running)
 
     entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _async_stop))
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_CLOSE, _async_close))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

@@ -13,7 +13,7 @@ run the two stages the way core does: the registered jobs, then the event.
 from __future__ import annotations
 
 import logging
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -36,6 +36,12 @@ LIGHTS = ["light.a", "light.b"]
 BEFORE = 120  # brightness of the lights before the session
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations", "mock_async_zeroconf")
+
+
+@pytest.fixture(autouse=True)
+def _zeroconf_registry(mock_async_zeroconf):
+    """The service registry the real Zeroconf has (the stop event withdraws from it)."""
+    mock_async_zeroconf.zeroconf.registry = Mock()
 
 
 @pytest.fixture(autouse=True)

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import aiohttp
 import pytest
@@ -29,6 +29,12 @@ from custom_components.hue_entertainment.const import (  # noqa: E402
 )
 
 pytestmark = pytest.mark.usefixtures("enable_custom_integrations", "mock_async_zeroconf")
+
+
+@pytest.fixture(autouse=True)
+def _zeroconf_registry(mock_async_zeroconf):
+    """The service registry the real Zeroconf has (the stop event withdraws from it)."""
+    mock_async_zeroconf.zeroconf.registry = Mock()
 
 
 @pytest.fixture(autouse=True)

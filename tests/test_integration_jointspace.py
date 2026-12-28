@@ -18,7 +18,8 @@ pytest.importorskip("pytest_homeassistant_custom_component")
 
 import haphilipsjs  # noqa: E402
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
-from homeassistant.core import HomeAssistant  # noqa: E402
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED  # noqa: E402
+from homeassistant.core import CoreState, HomeAssistant  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
 from pytest_homeassistant_custom_component.common import (  # noqa: E402
     MockConfigEntry,
@@ -757,3 +758,18 @@ async def test_shutdown_job_restores_the_lights_and_the_poller_starts_no_new_ses
         hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)  # stage 2
         await hass.async_block_till_done()
         reproduce.assert_awaited_once()  # not a second time
+
+
+async def test_sessions_start_when_the_entry_was_set_up_before_home_assistant_ran(
+    hass: HomeAssistant, tv
+) -> None:
+    """The usual case: every restart of Home Assistant."""
+    async_mock_service(hass, "light", "turn_on")
+    hass.set_state(CoreState.starting)
+    entry = await setup(hass, tv_entry(tv))
+    _, status = sensors(hass, entry)
+    show(tv, RED)
+    hass.set_state(CoreState.running)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+    await until(lambda: hass.states.get(status).state == "streaming")
+    assert await hass.config_entries.async_unload(entry.entry_id)

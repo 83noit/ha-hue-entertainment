@@ -45,7 +45,11 @@ class HueBridgeDiscovery:
             server=f"philips-hue-{last6.lower()}.local.",
         )
 
-        await self._zeroconf.async_register_service(self._service_info)
+        try:
+            await self._zeroconf.async_register_service(self._service_info)
+        except Exception:
+            self._service_info = None  # nothing to unregister later
+            raise
         _LOGGER.info(
             "mDNS: advertising %s at %s:%d",
             service_name,
@@ -53,8 +57,23 @@ class HueBridgeDiscovery:
             self._port,
         )
 
+    def async_withdraw(self) -> None:
+        """Stop answering for the service without announcing that it left.
+
+        For Home Assistant's shutdown. A bridge that loses power sends no
+        goodbye, and clients keep it in their cache until the records expire;
+        a goodbye tells them it is gone at once, and the TV is seen to give up
+        on entertainment after an outage. Home Assistant's own zeroconf
+        shutdown sends goodbyes for every service still registered, so the
+        service has to be out of the registry before that.
+        """
+        if self._service_info:
+            self._zeroconf.zeroconf.registry.async_remove(self._service_info)
+            self._service_info = None
+            _LOGGER.debug("mDNS: service withdrawn without a goodbye")
+
     async def async_stop(self) -> None:
-        """Unregister the mDNS service."""
+        """Unregister the mDNS service, announcing that it left."""
         if self._service_info:
             await self._zeroconf.async_unregister_service(self._service_info)
             self._service_info = None
