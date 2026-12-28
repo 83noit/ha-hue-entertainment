@@ -58,7 +58,7 @@
           "input": "Source des couleurs"
         },
         "data_description": {
-          "input": "Comment les couleurs arrivent dans Home Assistant. Ne choisissez JointSpace que pour un téléviseur Philips dépourvu du menu Ambilight+hue ; cette option est expérimentale et n'a pas été testée sur un vrai téléviseur."
+          "input": "Comment les couleurs sont transmises à Home Assistant. Ne choisissez JointSpace que pour un téléviseur Philips sans menu Ambilight+hue ; cette option est expérimentale et n'a pas été testée sur un véritable téléviseur."
         }
       },
       "pre_pairing": {
@@ -75,7 +75,7 @@
       },
       "tv": {
         "title": "Téléviseur Philips",
-        "description": "Expérimental. Home Assistant demandera au téléviseur ses couleurs Ambilight plusieurs fois par seconde, via son API JointSpace. Le téléviseur doit être allumé. S'il demande une connexion par code, il affichera un code PIN à l'étape suivante.",
+        "description": "Expérimental. Home Assistant récupérera les couleurs Ambilight du téléviseur plusieurs fois par seconde via son API JointSpace. Le téléviseur doit être allumé. S'il demande un appairage, il affichera un code PIN à l'étape suivante.",
         "data": {
           "tv_host": "Adresse du téléviseur"
         },
@@ -92,7 +92,7 @@
       },
       "tv_position": {
         "title": "Position de la lumière",
-        "description": "Lumière {number} sur {count}. Dans quelle direction se trouve **{light}**, vue depuis le centre de l'écran ? La lumière suit les couleurs Ambilight de cette partie du bord de l'écran. Les lumières laissées sur Automatique se partagent le bord supérieur, de gauche à droite dans l'ordre de votre sélection.",
+        "description": "Lumière {number} sur {count}. Dans quelle direction se trouve **{light}** par rapport au centre de l'écran ? La lumière suit les couleurs Ambilight de cette zone du bord de l'écran. Les lumières laissées sur « Automatique » se partagent le bord supérieur, de gauche à droite dans l'ordre de votre sélection.",
         "data": {
           "position": "Direction"
         }
@@ -106,10 +106,10 @@
       "port_in_use": "Le port 80 est déjà utilisé sur l'hôte Home Assistant, le pont ne peut pas démarrer. Voir le README pour les options de conflit de port, puis réessayer."
     },
     "error": {
-      "cannot_connect": "Le téléviseur n'a pas répondu. Vérifiez l'adresse et que le téléviseur est allumé.",
-      "invalid_auth": "Le téléviseur a refusé le code PIN ou la connexion enregistrée. Réessayez avec le code affiché à l'écran.",
+      "cannot_connect": "Le téléviseur n'a pas répondu. Vérifiez l'adresse et assurez-vous que le téléviseur est allumé.",
+      "invalid_auth": "Le téléviseur a refusé le code PIN ou l'appairage enregistré. Réessayez avec le code affiché à l'écran.",
       "timeout": "Le téléviseur a mis trop de temps à répondre. Réessayez.",
-      "invalid_topology": "Le téléviseur n'a signalé aucune lumière Ambilight. Cette source nécessite un téléviseur Philips Ambilight."
+      "invalid_topology": "Le téléviseur n'a renvoyé aucune lumière Ambilight. Cette source nécessite un téléviseur Philips Ambilight."
     }
   },
   "options": {
@@ -139,15 +139,15 @@
       },
       "tv": {
         "title": "Hue Entertainment Bridge",
-        "description": "Lumières et téléviseur Philips pour la source JointSpace expérimentale. Le téléviseur doit être allumé : les réglages sont vérifiés auprès de lui.",
+        "description": "Lumières et téléviseur Philips pour la source JointSpace expérimentale. Le téléviseur doit être allumé pour vérifier les réglages.",
         "data": {
           "lights": "Lumières",
           "tv_host": "Adresse du téléviseur",
-          "tv_pair_again": "Connecter de nouveau le téléviseur"
+          "tv_pair_again": "Réappairer le téléviseur"
         },
         "data_description": {
           "tv_host": "Adresse IP ou nom d'hôte du téléviseur sur votre réseau.",
-          "tv_pair_again": "Demande un nouveau code PIN au téléviseur, par exemple après sa réinitialisation ou s'il refuse la connexion enregistrée."
+          "tv_pair_again": "Demande un nouveau code PIN au téléviseur, par exemple après une réinitialisation ou s'il refuse l'appairage enregistré."
         }
       },
       "tv_pin": {
@@ -159,7 +159,7 @@
       },
       "tv_position": {
         "title": "Position de la lumière",
-        "description": "Lumière {number} sur {count}. Dans quelle direction se trouve **{light}**, vue depuis le centre de l'écran ? La lumière suit les couleurs Ambilight de cette partie du bord de l'écran. Les lumières laissées sur Automatique se partagent le bord supérieur, de gauche à droite dans l'ordre de votre sélection.",
+        "description": "Lumière {number} sur {count}. Dans quelle direction se trouve **{light}** par rapport au centre de l'écran ? La lumière suit les couleurs Ambilight de cette zone du bord de l'écran. Les lumières laissées sur « Automatique » se partagent le bord supérieur, de gauche à droite dans l'ordre de votre sélection.",
         "data": {
           "position": "Direction"
         }
@@ -170,10 +170,10 @@
     },
     "error": {
       "invalid_ip": "Adresse IPv4 invalide",
-      "cannot_connect": "Le téléviseur n'a pas répondu. Vérifiez l'adresse et que le téléviseur est allumé.",
-      "invalid_auth": "Le téléviseur a refusé le code PIN ou la connexion enregistrée. Réessayez avec le code affiché à l'écran.",
+      "cannot_connect": "Le téléviseur n'a pas répondu. Vérifiez l'adresse et assurez-vous que le téléviseur est allumé.",
+      "invalid_auth": "Le téléviseur a refusé le code PIN ou l'appairage enregistré. Réessayez avec le code affiché à l'écran.",
       "timeout": "Le téléviseur a mis trop de temps à répondre. Réessayez.",
-      "invalid_topology": "Le téléviseur n'a signalé aucune lumière Ambilight. Cette source nécessite un téléviseur Philips Ambilight."
+      "invalid_topology": "Le téléviseur n'a renvoyé aucune lumière Ambilight. Cette source nécessite un téléviseur Philips Ambilight."
     }
   },
   "selector": {
@@ -209,7 +209,7 @@
       "message": "Aucun pont de divertissement Hue n'est chargé."
     },
     "openssl_unavailable": {
-      "message": "Le streaming de divertissement nécessite OpenSSL 3 (libssl), qui n'a pas pu être chargé : {error}"
+      "message": "Le streaming Entertainment nécessite OpenSSL 3 (libssl), qui n'a pas pu être chargé : {error}"
     }
   }
 }
