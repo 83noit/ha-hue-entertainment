@@ -17,12 +17,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-pytest.importorskip("pytest_homeassistant_custom_component")
+pytest.importorskip("pytest_homeassistant")
 
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP  # noqa: E402
 from homeassistant.core import HassJob, HomeAssistant, ServiceCall  # noqa: E402
-from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
+from pytest_homeassistant.common import MockConfigEntry  # noqa: E402
 
 from custom_components.hue_entertainment.const import (  # noqa: E402
     COLOR_SPACE_RGB,

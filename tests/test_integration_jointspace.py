@@ -1,7 +1,7 @@
 """JointSpace input on the Home Assistant test harness, against the fake TV.
 
 Kept apart from test_integration.py (the bridge input's tests). Needs
-``pytest-homeassistant-custom-component``; skipped under the plain nix shell.
+``pytest-homeassistant``; skipped under the plain nix shell.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-pytest.importorskip("pytest_homeassistant_custom_component")
+pytest.importorskip("pytest_homeassistant")
 
 import haphilipsjs  # noqa: E402
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
@@ -22,7 +22,7 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STARTED  # noqa: E402
 from homeassistant.core import CoreState, HomeAssistant  # noqa: E402
 from homeassistant.helpers import config_validation as cv  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
-from pytest_homeassistant_custom_component.common import (  # noqa: E402
+from pytest_homeassistant.common import (  # noqa: E402
     MockConfigEntry,
     async_mock_service,
 )

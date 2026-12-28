@@ -25,7 +25,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from conftest import free_udp_port
 
-# The DTLS server is the dtls-psk package (requirements_test.txt); these tests
+# The DTLS server is the dtls-psk package (pyproject.toml); these tests
 # are skipped where it is not installed, such as the plain nix shell.
 DTLSPSKServer = pytest.importorskip("dtls_psk").DTLSPSKServer
 

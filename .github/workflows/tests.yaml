@@ -10,26 +10,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          # The Python of current Home Assistant; its test harness needs it
-          python-version: "3.14"
-      - name: Install test dependencies
-        # With uv, as Home Assistant does: pip's resolver can spend an hour
-        # walking back through releases of the harness and of Home Assistant
-        run: |
-          pip install uv
-          uv pip install --system -r requirements_test.txt
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install Home Assistant and the test tools
+        # At the versions in uv.lock; the Python of current Home Assistant
+        run: uv sync --locked --python 3.14
       - name: Versions under test
         run: |
-          python --version
-          uv pip list --system | grep -i -E "^(homeassistant|pytest-homeassistant-custom-component|dtls-psk|ha-philipsjs) "
+          uv run python --version
+          uv pip list | grep -i -E "^(homeassistant|pytest-homeassistant|dtls-psk|ha-philipsjs) "
       - name: Ruff
         run: |
-          ruff check .
-          ruff format --check .
+          uv run ruff check .
+          uv run ruff format --check .
       - name: Mypy
-        run: mypy custom_components/ --ignore-missing-imports
+        run: uv run mypy custom_components/ --ignore-missing-imports
       - name: Pytest
         # ubuntu-latest ships libssl3 and the openssl CLI used by the DTLS/e2e tests
-        run: pytest tests/ -v
+        run: uv run pytest tests/ -v

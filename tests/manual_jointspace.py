@@ -5,9 +5,9 @@ prints what a first hardware test needs to know: how the TV answers, its
 Ambilight layout, which pixels each light would follow, a series of colour
 samples with the time each call took, and whether the colours are all zero.
 
-Usage (inside `nix develop`, from the repo root, with the test venv):
+Usage (from the repo root, with uv installed):
 
-    env -u PYTHONPATH .venv/bin/python tests/manual_jointspace.py TV_ADDRESS
+    uv run tests/manual_jointspace.py TV_ADDRESS
         [--username ID --password KEY]   credentials from an earlier run
         [--http]                         plain HTTP on :1925, no credentials
         [--rate 4] [--samples 40]        polls per second, number of polls

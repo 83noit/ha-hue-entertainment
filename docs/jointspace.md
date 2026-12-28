@@ -126,15 +126,13 @@ just not applied.
 ## First test on a real TV
 
 What is not known yet, and how to find out. Run the test script first. It
-needs a checkout of this repository and a Python 3.14 environment with its
-test requirements (`pip install uv`, then
-`uv pip install -r requirements_test.txt`; plain `pip` can take very long to
-work out the versions):
+needs a checkout of this repository and [uv](https://docs.astral.sh/uv/),
+which installs what the script uses:
 
 ```
-python tests/manual_jointspace.py TV_ADDRESS
-python tests/manual_jointspace.py TV_ADDRESS --username ID --password KEY --stress
-python tests/manual_jointspace.py TV_ADDRESS --http
+uv run tests/manual_jointspace.py TV_ADDRESS
+uv run tests/manual_jointspace.py TV_ADDRESS --username ID --password KEY --stress
+uv run tests/manual_jointspace.py TV_ADDRESS --http
 ```
 
 **Before you post any output or log, remove the TV's credentials.** They are

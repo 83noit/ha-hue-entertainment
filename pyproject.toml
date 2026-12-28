@@ -1,3 +1,27 @@
+# Development tooling only; the integration itself is installed by copying
+# custom_components/hue_entertainment into a Home Assistant config directory (HACS does this).
+[project]
+name = "ha-hue-entertainment"
+version = "0"  # the integration's is in its manifest.json
+description = "Hue Entertainment Bridge: Home Assistant integration (dev tooling)"
+requires-python = ">=3.14.2"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    # Brings Home Assistant and the test tools, each at the version that belongs to it. The
+    # extra is for habluetooth, which every test's setup patches.
+    "pytest-homeassistant[bluetooth]>=2026.11.1",
+    # The versions the manifest asks for.
+    "dtls-psk==0.2.0",
+    "ha-philipsjs>=3.2.2",
+    "ruff>=0.14",
+    "mypy>=1.19",
+]
+
+[tool.uv]
+package = false
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]

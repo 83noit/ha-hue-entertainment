@@ -1,6 +1,6 @@
 """Integration-level tests on the Home Assistant test harness.
 
-These need ``pytest-homeassistant-custom-component`` (see requirements_test.txt);
+These need ``pytest-homeassistant`` (see pyproject.toml);
 they are skipped under the plain nix shell.
 """
 
@@ -12,14 +12,14 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-pytest.importorskip("pytest_homeassistant_custom_component")
+pytest.importorskip("pytest_homeassistant")
 
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.core import CoreState, HomeAssistant  # noqa: E402
 from homeassistant.data_entry_flow import FlowResultType  # noqa: E402
 from homeassistant.helpers import device_registry as dr  # noqa: E402
 from homeassistant.helpers import entity_registry as er  # noqa: E402
-from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
+from pytest_homeassistant.common import MockConfigEntry  # noqa: E402
 
 from custom_components.hue_entertainment import const  # noqa: E402
 from custom_components.hue_entertainment.const import (  # noqa: E402

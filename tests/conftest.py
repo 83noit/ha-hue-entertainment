@@ -18,7 +18,7 @@ def free_udp_port() -> int:
         return s.getsockname()[1]
 
 
-# The Home Assistant test harness (pytest-homeassistant-custom-component) pulls
+# The Home Assistant test harness (pytest-homeassistant) pulls
 # in pytest-socket, which blocks socket creation by default.  The protocol-level
 # tests here talk to real loopback sockets, so re-enable them when that plugin
 # is present; without it (plain pytest in the nix shell) nothing is blocked.

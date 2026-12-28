@@ -1,7 +1,7 @@
 """HueStream path on the Home Assistant harness: an unload or shutdown that
 arrives while a session is being torn down still ends with the lights restored.
 
-Needs ``pytest-homeassistant-custom-component``; skipped under the plain nix shell.
+Needs ``pytest-homeassistant``; skipped under the plain nix shell.
 """
 
 from __future__ import annotations
@@ -13,12 +13,12 @@ from unittest.mock import Mock, patch
 import aiohttp
 import pytest
 
-pytest.importorskip("pytest_homeassistant_custom_component")
+pytest.importorskip("pytest_homeassistant")
 
 from homeassistant.config_entries import ConfigEntryState  # noqa: E402
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP  # noqa: E402
 from homeassistant.core import HomeAssistant  # noqa: E402
-from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: E402
+from pytest_homeassistant.common import MockConfigEntry  # noqa: E402
 
 from custom_components.hue_entertainment.const import (  # noqa: E402
     CONF_API_PORT,
