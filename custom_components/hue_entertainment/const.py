@@ -41,9 +41,16 @@ BRIDGE_MODEL_ID = "BSB002"
 BRIDGE_SW_VERSION = "1967054020"
 BRIDGE_API_VERSION = "1.67.0"
 
-# Tolerances to avoid redundant light updates
+# Tolerances to avoid redundant light updates. BRIGHTNESS_TOLERANCE is on the
+# 0-255 scale sent to the lights; frames carry 16-bit values, so it is scaled up
+# before comparing (see BRIGHTNESS_TOLERANCE_16BIT).
 CIE_TOLERANCE = 0.03
 BRIGHTNESS_TOLERANCE = 16
+BRIGHTNESS_TOLERANCE_16BIT = BRIGHTNESS_TOLERANCE * 257  # 255 * 257 == 65535
+
+# Below this brightness (0-255) a colour is black. Some lights take a percentage,
+# of which so little is 0: they would switch off, unlike the others.
+BLACK_BELOW = 3
 
 # Target frame rate for light updates (Zigbee can't do much more)
 TARGET_FPS = 15

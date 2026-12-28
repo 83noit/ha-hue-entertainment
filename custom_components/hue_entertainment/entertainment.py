@@ -20,7 +20,8 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant, State
 
 from .const import (
-    BRIGHTNESS_TOLERANCE,
+    BLACK_BELOW,
+    BRIGHTNESS_TOLERANCE_16BIT,
     CIE_TOLERANCE,
     CLASSIC_DRAIN_IDLE,
     COLOR_SPACE_XY,
@@ -216,6 +217,28 @@ class FrameMailbox:
         self._scheduled = False
         if frame is not None:
             self._handler(frame)
+
+
+def _is_redundant(black: bool, was_black: bool, similar: bool) -> bool:
+    """Whether a colour need not be sent, given the last one.
+
+    Black turns a light off, so the step to it always counts, however small:
+    skipped, a light at the end of a fade would stay on, dimly, for the whole
+    dark scene. The way back has to exceed the tolerance as any change does,
+    which keeps a nearly black picture from switching lights on and off.
+    """
+    return was_black if black else similar
+
+
+def _tolerance(level: int) -> int:
+    """How much a colour may differ from the last one unnoticed (16-bit values).
+
+    In the dark a small step is a visible one, so there it is a quarter of the
+    light's level. A light that is off takes the full tolerance to come on.
+    """
+    if level < BLACK_BELOW * 257:
+        return BRIGHTNESS_TOLERANCE_16BIT
+    return min(BRIGHTNESS_TOLERANCE_16BIT, max(level // 4, 2 * 257))
 
 
 def _log_teardown_failure(task: asyncio.Task[None]) -> None:
@@ -1128,28 +1151,36 @@ class EntertainmentEngine:
             # sends no stream colour outside a session).
             return
 
+        # Nothing sent to this light yet in this session: always send
+        first = mapping.last_r < 0
+
         if color_space == COLOR_SPACE_XY:
             # Convert 16-bit values to CIE xy + brightness
             x = channel.r / 65535.0
             y = channel.g / 65535.0
             bri = channel.b
 
+            # Scale brightness to 0-255
+            brightness = round(bri / 65535 * 255)
+            if brightness < BLACK_BELOW:
+                brightness = 0
+            was_black = round(mapping.last_b / 65535 * 255) < BLACK_BELOW
+
             # Check tolerance
             last_x = mapping.last_r / 65535.0 if mapping.last_r >= 0 else -1
             last_y = mapping.last_g / 65535.0 if mapping.last_g >= 0 else -1
-            if (
+            similar = (
                 abs(x - last_x) < CIE_TOLERANCE
                 and abs(y - last_y) < CIE_TOLERANCE
-                and abs(bri - mapping.last_b) < BRIGHTNESS_TOLERANCE
-            ):
+                and abs(bri - mapping.last_b) < _tolerance(mapping.last_b)
+            )
+            if not first and _is_redundant(brightness == 0, was_black, similar):
                 return
 
             mapping.last_r = channel.r
             mapping.last_g = channel.g
             mapping.last_b = channel.b
 
-            # Scale brightness to 0-255
-            brightness = round(bri / 65535 * 255)
             service_data = {
                 "entity_id": mapping.entity_id,
                 "xy_color": [x, y],
@@ -1161,19 +1192,28 @@ class EntertainmentEngine:
             g = channel.g
             b = channel.b
 
-            if (
-                abs(r - mapping.last_r) < BRIGHTNESS_TOLERANCE
-                and abs(g - mapping.last_g) < BRIGHTNESS_TOLERANCE
-                and abs(b - mapping.last_b) < BRIGHTNESS_TOLERANCE
-            ):
+            # Scale 16-bit to 8-bit; derive brightness from peak channel. Black
+            # gives 0, and light.turn_on with brightness 0 turns the light off,
+            # as an XY frame with no brightness does.
+            brightness = max(r, g, b) >> 8
+            if brightness < BLACK_BELOW:
+                brightness = 0
+            last_level = max(mapping.last_r, mapping.last_g, mapping.last_b)
+            was_black = last_level >> 8 < BLACK_BELOW
+            tolerance = _tolerance(last_level)
+
+            similar = (
+                abs(r - mapping.last_r) < tolerance
+                and abs(g - mapping.last_g) < tolerance
+                and abs(b - mapping.last_b) < tolerance
+            )
+            if not first and _is_redundant(brightness == 0, was_black, similar):
                 return
 
             mapping.last_r = r
             mapping.last_g = g
             mapping.last_b = b
 
-            # Scale 16-bit to 8-bit; derive brightness from peak channel
-            brightness = max(r, g, b) >> 8 or 1  # at least 1 to keep the light on
             service_data = {
                 "entity_id": mapping.entity_id,
                 "rgb_color": [r >> 8, g >> 8, b >> 8],

@@ -62,7 +62,7 @@ set to that side follows the nearest LEDs of the neighbouring sides.
 - A session **starts** when the TV reports colours (two samples in a row that
   are not black). The lights' state at that moment is remembered.
 - While it runs, the lights follow the picture, dark scenes included: on a
-  black screen they dim to their minimum rather than switch off.
+  black screen they switch off, and come back on with the colours.
 - It **ends** after 60 seconds of black (Ambilight switched off, TV off with
   its network still up), or 10 seconds without an answer from the TV
   (standby, unplugged). The lights then return to how they were.

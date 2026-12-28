@@ -25,7 +25,7 @@ COLOR_SPACE_RGB = _const.COLOR_SPACE_RGB
 COLOR_SPACE_XY = _const.COLOR_SPACE_XY
 HUESTREAM_HEADER_SIZE = _const.HUESTREAM_HEADER_SIZE
 HUESTREAM_CHANNEL_SIZE = _const.HUESTREAM_CHANNEL_SIZE
-BRIGHTNESS_TOLERANCE = _const.BRIGHTNESS_TOLERANCE
+BRIGHTNESS_TOLERANCE_16BIT = _const.BRIGHTNESS_TOLERANCE_16BIT
 CIE_TOLERANCE = _const.CIE_TOLERANCE
 RESTORE_TRANSITION = _const.RESTORE_TRANSITION
 
@@ -334,11 +334,16 @@ class TestCoalescing:
 
     def test_tolerance_suppresses_tiny_change(self):
         engine, hass = _make_engine(channels=1)
-        engine.handle_frame(self._frame(1000))
+        engine.handle_frame(self._frame(20000))
         engine._mappings[0].dirty = False
-        # Tiny change within BRIGHTNESS_TOLERANCE
-        engine.handle_frame(self._frame(1000 + BRIGHTNESS_TOLERANCE - 1))
+        # Tiny change within the tolerance
+        engine.handle_frame(self._frame(20000 + BRIGHTNESS_TOLERANCE_16BIT - 1))
         assert engine._mappings[0].dirty is False
+
+    def test_first_frame_is_sent_even_if_dark(self):
+        engine, hass = _make_engine(channels=1)
+        engine.handle_frame(self._frame(0))
+        assert engine._mappings[0].dirty is True
 
 
 # ---------------------------------------------------------------------------
@@ -361,16 +366,16 @@ class TestScheduleUpdateRGB:
         assert engine._mappings[0].dirty is True
 
     def test_small_change_suppressed(self):
-        engine, hass = self._engine_with_last(1000, 1000, 1000)
-        # Change less than BRIGHTNESS_TOLERANCE (16) on all channels
-        delta = BRIGHTNESS_TOLERANCE - 1
-        channel = ChannelColor(channel_id=0, r=1000 + delta, g=1000, b=1000)
+        engine, hass = self._engine_with_last(20000, 20000, 20000)
+        # Change less than the tolerance (16 on the 0-255 scale) on all channels
+        delta = BRIGHTNESS_TOLERANCE_16BIT - 1
+        channel = ChannelColor(channel_id=0, r=20000 + delta, g=20000, b=20000)
         engine._schedule_update(channel, COLOR_SPACE_RGB)
         assert engine._mappings[0].dirty is False
 
     def test_one_channel_over_tolerance_triggers_update(self):
-        engine, hass = self._engine_with_last(1000, 1000, 1000)
-        channel = ChannelColor(channel_id=0, r=1000 + BRIGHTNESS_TOLERANCE, g=1000, b=1000)
+        engine, hass = self._engine_with_last(20000, 20000, 20000)
+        channel = ChannelColor(channel_id=0, r=20000 + BRIGHTNESS_TOLERANCE_16BIT, g=20000, b=20000)
         engine._schedule_update(channel, COLOR_SPACE_RGB)
         assert engine._mappings[0].dirty is True
 
@@ -438,6 +443,18 @@ class TestScheduleUpdateXY:
         channel = ChannelColor(channel_id=0, r=base_r, g=base_g, b=65535)
         engine._schedule_update(channel, COLOR_SPACE_XY)
         assert engine._mappings[0].dirty is True
+
+    def test_small_brightness_change_alone_suppressed(self):
+        # The Ambilight path: brightness wobbling by less than 16 of 255 is not
+        # worth a Zigbee command (it used to be compared as 16 of 65535)
+        base_r = round(0.5 * 65535)
+        base_g = round(0.4 * 65535)
+        engine, hass = self._engine_with_last(base_r, base_g, 32768)
+        channel = ChannelColor(
+            channel_id=0, r=base_r, g=base_g, b=32768 + BRIGHTNESS_TOLERANCE_16BIT - 1
+        )
+        engine._schedule_update(channel, COLOR_SPACE_XY)
+        assert engine._mappings[0].dirty is False
 
     def test_brightness_scaled_to_255(self):
         engine, hass = self._engine_with_last(0, 0, 0)
@@ -739,13 +756,13 @@ class TestServiceDataRGB:
         data = engine._mappings[0].pending_data
         assert data["brightness"] == 0xFF
 
-    def test_rgb_brightness_minimum_1(self):
+    def test_rgb_black_turns_the_light_off(self):
+        # Brightness 0, which light.turn_on takes as "off": the same as XY black
         engine, hass = _make_engine(channels=1)
-        # All channels low enough that peak >> 8 == 0
         channel = ChannelColor(channel_id=0, r=0x0000, g=0x0000, b=0x00FF)
         engine._schedule_update(channel, COLOR_SPACE_RGB)
         data = engine._mappings[0].pending_data
-        assert data["brightness"] == 1
+        assert data["brightness"] == 0
 
     def test_rgb_no_transition_in_slot(self):
         """Transition is set by the drain loop, not _schedule_update."""
