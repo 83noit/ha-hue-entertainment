@@ -566,12 +566,14 @@ class HueAPIServer:
         existing = self._user_store.get_by_devicetype(device_type)
         if existing is not None:
             username, clientkey = existing
+            _LOGGER.info("Re-paired known client: %s (%s)", device_type, short_id(username))
         else:
             username = uuid.uuid4().hex[:32]
             clientkey = secrets.token_hex(16)
             self._user_store.add(username, clientkey, device_type)
             await self._user_store.async_save()
             _LOGGER.info("Paired new client: %s (%s)", device_type, short_id(username))
+        self._user_store.note_pairing()
 
         result = {"success": {"username": username}}
         if generate_clientkey:

@@ -23,6 +23,7 @@ class UserStore:
         self._ha_store = ha_store
         self._lock = threading.Lock()
         self._users: dict[str, dict] = {}
+        self._pairings = 0
 
     async def async_load(self) -> None:
         """Load users from the HA Store."""
@@ -46,6 +47,15 @@ class UserStore:
         """Add or update a user in memory; call ``async_save`` to persist."""
         with self._lock:
             self._users[username] = {"clientkey": clientkey, "devicetype": devicetype}
+
+    def note_pairing(self) -> None:
+        """Count a successful pairing, also one that reused existing credentials."""
+        self._pairings += 1
+
+    @property
+    def pairings(self) -> int:
+        """Successful pairings since this store was created (not persisted)."""
+        return self._pairings
 
     def get_psk(self, username: str) -> str | None:
         """Return the clientkey for a username, or None if not found."""

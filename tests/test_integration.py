@@ -351,7 +351,8 @@ async def test_config_flow_pairs_and_creates_entry(hass: HomeAssistant) -> None:
 
         # The "TV" pairs
         started["server"]._user_store.add("newuser", "cafebabe", "philips#tv")
-        await asyncio.sleep(0.6)  # _wait_for_new_user polls every 0.5 s
+        started["server"]._user_store.note_pairing()
+        await asyncio.sleep(0.6)  # _wait_for_pairing polls every 0.5 s
         await hass.async_block_till_done()
 
         result = await hass.config_entries.flow.async_configure(result["flow_id"])
@@ -498,6 +499,30 @@ async def test_config_flow_pairs_through_hass_http(hass, hass_client_no_auth):
     # The entry's server took over the shared views from the pairing server
     resp = await anon.get("/api/nouser/config")
     assert resp.status == 200
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_options_flow_notices_a_known_tv_pairing_again(hass, hass_client_no_auth):
+    """A reset TV gets its old credentials back: paired, though no user is new."""
+    await _ha_on_port_80(hass)
+    entry = await _setup(hass, _entry())
+    entry.runtime_data.user_store.add("tvuser", "cafebabe" * 4, "test#tv")
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_LIGHTS: LIGHTS, CONF_PAIR_NOW: True}
+    )
+    assert result["type"] is FlowResultType.SHOW_PROGRESS
+
+    anon = await hass_client_no_auth()
+    resp = await anon.post("/api", json={"devicetype": "test#tv", "generateclientkey": True})
+    assert (await resp.json())[0]["success"]["username"] == "tvuser"
+    await asyncio.sleep(0.6)  # _wait_for_pairing polls every 0.5 s
+    result = await hass.config_entries.options.async_configure(result["flow_id"])
+    if result["type"] is FlowResultType.SHOW_PROGRESS_DONE:
+        result = await hass.config_entries.options.async_configure(result["flow_id"])
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 

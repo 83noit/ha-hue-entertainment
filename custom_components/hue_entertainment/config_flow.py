@@ -58,14 +58,16 @@ def _is_ipv4(value: str) -> bool:
     return True
 
 
-async def _wait_for_new_user(
-    user_store: UserStore, initial_users: set[str], timeout: float
-) -> bool:
-    """Poll user_store until a new user appears or timeout. Returns True if paired."""
+async def _wait_for_pairing(user_store: UserStore, pairings_before: int, timeout: float) -> bool:
+    """Poll user_store until a client pairs or timeout. Returns True if paired.
+
+    Counts pairings rather than users: a TV that was reset pairs again under
+    the same devicetype and gets its old credentials back, so no user is new.
+    """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while loop.time() < deadline:
-        if set(user_store.users.keys()) - initial_users:
+        if user_store.pairings > pairings_before:
             return True
         await asyncio.sleep(0.5)
     return False
@@ -206,7 +208,7 @@ class HueEntertainmentConfigFlow(TVFlowMixin, config_entries.ConfigFlow, domain=
             await self._temp_discovery.async_start()
 
             self._pairing_task = self.hass.async_create_task(
-                _wait_for_new_user(self._temp_user_store, set(), PAIRING_TIMEOUT)
+                _wait_for_pairing(self._temp_user_store, 0, PAIRING_TIMEOUT)
             )
 
         if not self._pairing_task.done():
@@ -337,10 +339,10 @@ class OptionsFlowHandler(TVFlowMixin, config_entries.OptionsFlow):
             runtime = self.config_entry.runtime_data
             api_server: HueAPIServer = runtime.api_server
             user_store: UserStore = runtime.user_store
+            pairings_before = user_store.pairings
             api_server.set_link_button(True)
-            initial_users = set(user_store.users.keys())
             self._pairing_task = self.hass.async_create_task(
-                _wait_for_new_user(user_store, initial_users, PAIRING_TIMEOUT)
+                _wait_for_pairing(user_store, pairings_before, PAIRING_TIMEOUT)
             )
 
         if not self._pairing_task.done():
