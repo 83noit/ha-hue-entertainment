@@ -34,6 +34,7 @@ async def async_get_config_entry_diagnostics(
         },
         "bridge": {
             "bridge_id": data.bridge_id,
+            "ssdp": data.ssdp is not None and data.ssdp.is_running,
             "entertainment_active": data.api_server.entertainment_active,
             "entertainment_owner": _short(data.api_server.entertainment_owner),
             "paired_users": [

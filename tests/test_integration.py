@@ -29,6 +29,7 @@ from custom_components.hue_entertainment.const import (  # noqa: E402
     CONF_ENTERTAINMENT_PORT,
     CONF_LIGHTS,
     CONF_PAIR_NOW,
+    CONF_SSDP,
     DOMAIN,
 )
 
@@ -400,6 +401,7 @@ async def test_options_flow_validates_bind_ip(hass: HomeAssistant) -> None:
         CONF_LIGHTS: LIGHTS,
         CONF_BIND_IP: "127.0.0.1",
         CONF_HTTP_MODE: "auto",
+        CONF_SSDP: False,
     }
     assert entry.state is ConfigEntryState.LOADED
     assert await hass.config_entries.async_unload(entry.entry_id)

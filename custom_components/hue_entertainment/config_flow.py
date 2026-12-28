@@ -28,8 +28,10 @@ from .const import (
     CONF_INPUT,
     CONF_LIGHTS,
     CONF_PAIR_NOW,
+    CONF_SSDP,
     DEFAULT_API_PORT,
     DEFAULT_HTTP_MODE,
+    DEFAULT_SSDP,
     DOMAIN,
     HTTP_MODE_AUTO,
     HTTP_MODE_HOMEASSISTANT,
@@ -41,6 +43,7 @@ from .const import (
 from .discovery import HueBridgeDiscovery
 from .ha_http import async_get_http_host, resolve_use_ha_http
 from .hue_api import HueAPIServer
+from .ssdp import SsdpResponder
 from .tv_flow import TVFlowMixin
 from .user_store import UserStore
 
@@ -73,6 +76,20 @@ async def _wait_for_pairing(user_store: UserStore, pairings_before: int, timeout
     return False
 
 
+async def _announce_and_wait_for_pairing(
+    ssdp: SsdpResponder, user_store: UserStore, pairings_before: int, timeout: float
+) -> bool:
+    """``_wait_for_pairing``, with the bridge announced over SSDP meanwhile."""
+    if ssdp.is_running:
+        return await _wait_for_pairing(user_store, pairings_before, timeout)
+    try:
+        await ssdp.async_start()
+        return await _wait_for_pairing(user_store, pairings_before, timeout)
+    finally:
+        # No goodbye: the bridge stays, and the saved entry announces it again
+        ssdp.async_stop()
+
+
 def new_bridge_id() -> str:
     """A random EUI-64 bridge id (MAC with FFFE inserted), e.g. ``3A1B2CFFFE4D5E6F``.
 
@@ -100,6 +117,7 @@ class HueEntertainmentConfigFlow(TVFlowMixin, config_entries.ConfigFlow, domain=
     def __init__(self) -> None:
         self._lights: list[str] = []
         self._bridge_id = ""
+        self._ssdp = DEFAULT_SSDP
         self._paired = False
         self._pairing_task: asyncio.Task | None = None
         self._temp_api: HueAPIServer | None = None
@@ -165,10 +183,13 @@ class HueEntertainmentConfigFlow(TVFlowMixin, config_entries.ConfigFlow, domain=
     async def async_step_pre_pairing(self, user_input=None):
         """Step 2: inform the user about the pairing step before starting it."""
         if user_input is not None:
+            self._ssdp = user_input.get(CONF_SSDP, DEFAULT_SSDP)
             return await self.async_step_pairing()
         return self.async_show_form(
             step_id="pre_pairing",
-            data_schema=vol.Schema({}),
+            data_schema=vol.Schema(
+                {vol.Optional(CONF_SSDP, default=DEFAULT_SSDP): BooleanSelector()}
+            ),
         )
 
     async def async_step_pairing(self, user_input=None):
@@ -207,9 +228,16 @@ class HueEntertainmentConfigFlow(TVFlowMixin, config_entries.ConfigFlow, domain=
             )
             await self._temp_discovery.async_start()
 
-            self._pairing_task = self.hass.async_create_task(
-                _wait_for_pairing(self._temp_user_store, 0, PAIRING_TIMEOUT)
-            )
+            if self._ssdp:
+                ssdp = SsdpResponder(
+                    host_ip, http_port, self._bridge_id, mac_from_bridge_id(self._bridge_id)
+                )
+                wait = _announce_and_wait_for_pairing(
+                    ssdp, self._temp_user_store, 0, PAIRING_TIMEOUT
+                )
+            else:
+                wait = _wait_for_pairing(self._temp_user_store, 0, PAIRING_TIMEOUT)
+            self._pairing_task = self.hass.async_create_task(wait)
 
         if not self._pairing_task.done():
             return self.async_show_progress(
@@ -246,6 +274,7 @@ class HueEntertainmentConfigFlow(TVFlowMixin, config_entries.ConfigFlow, domain=
             data={
                 CONF_LIGHTS: self._lights,
                 CONF_BRIDGE_ID: self._bridge_id,
+                CONF_SSDP: self._ssdp,
                 "initial_users": initial_users,
             },
         )
@@ -259,6 +288,7 @@ class OptionsFlowHandler(TVFlowMixin, config_entries.OptionsFlow):
         self._lights: list[str] = []
         self._bind_ip: str | None = None
         self._http_mode: str = DEFAULT_HTTP_MODE
+        self._ssdp = DEFAULT_SSDP
         self._paired = False
         self._pairing_task: asyncio.Task | None = None
 
@@ -271,6 +301,7 @@ class OptionsFlowHandler(TVFlowMixin, config_entries.OptionsFlow):
         if user_input is not None:
             self._lights = user_input[CONF_LIGHTS]
             self._http_mode = user_input.get(CONF_HTTP_MODE, DEFAULT_HTTP_MODE)
+            self._ssdp = user_input.get(CONF_SSDP, DEFAULT_SSDP)
             raw_ip = (user_input.get(CONF_BIND_IP) or "").strip()
             if raw_ip and not _is_ipv4(raw_ip):
                 errors[CONF_BIND_IP] = "invalid_ip"
@@ -292,11 +323,15 @@ class OptionsFlowHandler(TVFlowMixin, config_entries.OptionsFlow):
         current_mode = self.config_entry.options.get(
             CONF_HTTP_MODE, self.config_entry.data.get(CONF_HTTP_MODE, DEFAULT_HTTP_MODE)
         )
+        current_ssdp = self.config_entry.options.get(
+            CONF_SSDP, self.config_entry.data.get(CONF_SSDP, DEFAULT_SSDP)
+        )
         if user_input is not None:
             # Re-show what the user typed
             current_lights = user_input[CONF_LIGHTS]
             current_bind_ip = user_input.get(CONF_BIND_IP, "")
             current_mode = user_input.get(CONF_HTTP_MODE, current_mode)
+            current_ssdp = user_input.get(CONF_SSDP, current_ssdp)
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -315,6 +350,7 @@ class OptionsFlowHandler(TVFlowMixin, config_entries.OptionsFlow):
                             mode=SelectSelectorMode.DROPDOWN,
                         )
                     ),
+                    vol.Optional(CONF_SSDP, default=current_ssdp): BooleanSelector(),
                 }
             ),
             errors=errors,
@@ -331,6 +367,7 @@ class OptionsFlowHandler(TVFlowMixin, config_entries.OptionsFlow):
             CONF_LIGHTS: self._lights,
             CONF_BIND_IP: self._bind_ip,
             CONF_HTTP_MODE: self._http_mode,
+            CONF_SSDP: self._ssdp,
         }
 
     async def async_step_pairing(self, user_input=None):
@@ -341,9 +378,15 @@ class OptionsFlowHandler(TVFlowMixin, config_entries.OptionsFlow):
             user_store: UserStore = runtime.user_store
             pairings_before = user_store.pairings
             api_server.set_link_button(True)
-            self._pairing_task = self.hass.async_create_task(
-                _wait_for_pairing(user_store, pairings_before, PAIRING_TIMEOUT)
-            )
+            if self._ssdp and runtime.ssdp is not None:
+                # Switched on in this form: not announced yet, the entry only
+                # reloads once the flow is done
+                wait = _announce_and_wait_for_pairing(
+                    runtime.ssdp, user_store, pairings_before, PAIRING_TIMEOUT
+                )
+            else:
+                wait = _wait_for_pairing(user_store, pairings_before, PAIRING_TIMEOUT)
+            self._pairing_task = self.hass.async_create_task(wait)
 
         if not self._pairing_task.done():
             return self.async_show_progress(

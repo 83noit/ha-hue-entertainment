@@ -54,6 +54,7 @@ from .const import (
     CONF_HTTP_MODE,
     CONF_INPUT,
     CONF_LIGHTS,
+    CONF_SSDP,
     CONF_TV_HOST,
     CONF_TV_PASSWORD,
     CONF_TV_POSITIONS,
@@ -61,6 +62,7 @@ from .const import (
     DEFAULT_API_PORT,
     DEFAULT_ENTERTAINMENT_PORT,
     DEFAULT_HTTP_MODE,
+    DEFAULT_SSDP,
     DOMAIN,
     FRAME_TIMEOUT,
     FRAME_WATCHDOG_INTERVAL,
@@ -77,6 +79,7 @@ from .history import EventHistory
 from .hue_api import HueAPIServer
 from .jointspace import JointSpaceClient, JointSpacePoller
 from .light_test import TEST_FRAME_INTERVAL, TEST_SECONDS, picture_channels
+from .ssdp import SsdpResponder
 from .user_store import UserStore
 
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.SENSOR]
@@ -175,6 +178,7 @@ class HueEntertainmentData:
     api_server: HueAPIServer
     dtls_server: DTLSPSKServer | None  # None for a JointSpace entry
     discovery: HueBridgeDiscovery
+    ssdp: SsdpResponder | None  # None for a JointSpace entry; idle unless the option is on
     engine: EntertainmentEngine
     user_store: UserStore
     mailbox: FrameMailbox
@@ -369,6 +373,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         port=http_port,
         async_zeroconf=async_zc,
     )
+    ssdp = SsdpResponder(host_ip, http_port, bridge_id, mac) if bridge else None
 
     watchdog_task: asyncio.Task | None = None
     session_owner: str | None = None
@@ -492,6 +497,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
         api_server=api_server,
         dtls_server=dtls_server,
         discovery=discovery,
+        ssdp=ssdp,
         engine=engine,
         user_store=user_store,
         mailbox=mailbox,
@@ -528,7 +534,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
             )
 
     async def _async_start_bridge(dtls_server: DTLSPSKServer) -> None:
-        """Start the Hue API, the DTLS server and the mDNS record."""
+        """Start the Hue API, the DTLS server and the announcements."""
         try:
             await api_server.async_start()
             await dtls_server.async_start()
@@ -558,6 +564,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
                 type(err).__name__,
                 err,
             )
+        if ssdp is not None and entry.options.get(
+            CONF_SSDP, entry.data.get(CONF_SSDP, DEFAULT_SSDP)
+        ):
+            await ssdp.async_start()
         _LOGGER.info(
             "Hue Entertainment Bridge started: bridge_id=%s, http=%s:%d, dtls=:%d, lights=%d, users=%d",
             bridge_id,
@@ -609,18 +619,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueEntertainmentConfigEn
     entry.async_on_unload(hass.async_add_shutdown_job(HassJob(_async_restore_before_stop)))
 
     async def _async_stop(event: Event) -> None:
-        """On HA shutdown: drop the mDNS record quietly and shut the engine down.
+        """On HA shutdown: stop announcing the bridge, quietly, and shut the engine down.
 
         The lights were put back by the shutdown job above. If that job did
         not run or was cut short, the engine's shutdown here still tries,
         for what it is worth by then. The servers stay up until the close
         event, so to the TV Home Assistant's shutdown looks like a bridge
-        losing power: no error answers and no mDNS goodbye, only silence.
+        losing power: no error answers and no goodbye, only silence.
         The engine, shut down, ignores what they still deliver.
         """
         _cancel_watchdog()
         await entry.runtime_data.async_stop_poller()
         discovery.async_withdraw()
+        if ssdp is not None:
+            ssdp.async_stop()
         await engine.async_shutdown()
 
     async def _async_close(event: Event) -> None:
@@ -671,6 +683,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: HueEntertainmentConfigE
         await data.dtls_server.async_stop()
     await data.api_server.async_stop()
     await data.discovery.async_stop()
+    if data.ssdp is not None:
+        data.ssdp.async_stop(goodbye=True)
     await data.engine.async_shutdown()
     return unload_ok
 

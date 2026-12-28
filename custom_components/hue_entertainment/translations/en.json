@@ -68,7 +68,13 @@
       },
       "pre_pairing": {
         "title": "Ready to pair",
-        "description": "The next step will start a 60-second pairing window.\n\nBefore pressing **Next**, open your TV's settings and navigate to **Ambilight > Ambilight+hue** so it's ready to search for the bridge."
+        "description": "The next step will start a 60-second pairing window.\n\nBefore pressing **Next**, open your TV's settings and navigate to **Ambilight > Ambilight+hue** so it's ready to search for the bridge.",
+        "data": {
+          "ssdp": "Announce over SSDP too"
+        },
+        "data_description": {
+          "ssdp": "For Philips TVs of about 2019 to 2021 (Saphi), which may not find the bridge otherwise. Leave it off unless your TV does not connect."
+        }
       },
       "pairing": {
         "title": "Pairing in progress",
@@ -126,12 +132,14 @@
           "lights": "Lights",
           "pair_now": "Pair TV now",
           "bind_ip": "Bind IP address",
-          "http_mode": "Hue API server"
+          "http_mode": "Hue API server",
+          "ssdp": "Announce over SSDP too"
         },
         "data_description": {
           "pair_now": "Opens a 60-second pairing window after saving.",
           "bind_ip": "Leave blank to use the auto-detected HA host IP. Set to a secondary IP address (e.g. a macvlan interface) to bind the bridge's HTTP and DTLS servers to that address only, freeing port 80 on the primary IP for Traefik or Nginx.",
-          "http_mode": "Where the Hue REST API is served. Automatic: uses Home Assistant's own web server when it listens on port 80 without HTTPS (Settings → System → Network, HA 2026.8+), otherwise a standalone server on port 80. Change only if the automatic choice is wrong."
+          "http_mode": "Where the Hue REST API is served. Automatic: uses Home Assistant's own web server when it listens on port 80 without HTTPS (Settings → System → Network, HA 2026.8+), otherwise a standalone server on port 80. Change only if the automatic choice is wrong.",
+          "ssdp": "For Philips TVs of about 2019 to 2021 (Saphi), which may not find the bridge otherwise. Leave it off unless your TV does not connect."
         }
       },
       "pairing": {

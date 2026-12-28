@@ -25,6 +25,10 @@ HTTP_MODE_STANDALONE = "standalone"  # own aiohttp server on DEFAULT_API_PORT
 HTTP_MODE_HOMEASSISTANT = "homeassistant"  # views on hass.http (whatever port HA uses)
 DEFAULT_HTTP_MODE = HTTP_MODE_AUTO
 
+# Announce the bridge over SSDP too, for TVs that ignore mDNS
+CONF_SSDP = "ssdp"
+DEFAULT_SSDP = False
+
 DEFAULT_ENTERTAINMENT_PORT = 2100
 DEFAULT_API_PORT = 80
 
@@ -40,6 +44,7 @@ COLOR_SPACE_XY = 0x01
 BRIDGE_MODEL_ID = "BSB002"
 BRIDGE_SW_VERSION = "1967054020"
 BRIDGE_API_VERSION = "1.67.0"
+BRIDGE_UDN_PREFIX = "uuid:2f402f80-da50-11e1-9b23-"  # followed by the MAC, no separators
 
 # Tolerances to avoid redundant light updates. BRIGHTNESS_TOLERANCE is on the
 # 0-255 scale sent to the lights; frames carry 16-bit values, so it is scaled up

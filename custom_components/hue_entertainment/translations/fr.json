@@ -68,7 +68,13 @@
       },
       "pre_pairing": {
         "title": "Prêt pour la connexion",
-        "description": "L'étape suivante lancera un compte à rebours de connexion de 60 secondes.\n\nAvant d'appuyer sur **Suivant**, ouvrez les paramètres de votre téléviseur et accédez à **Ambilight > Ambilight+hue** afin qu'il soit prêt à rechercher le pont."
+        "description": "L'étape suivante lancera un compte à rebours de connexion de 60 secondes.\n\nAvant d'appuyer sur **Suivant**, ouvrez les paramètres de votre téléviseur et accédez à **Ambilight > Ambilight+hue** afin qu'il soit prêt à rechercher le pont.",
+        "data": {
+          "ssdp": "Annoncer aussi via SSDP"
+        },
+        "data_description": {
+          "ssdp": "Pour les téléviseurs Philips de 2019 à 2021 environ (Saphi), qui peuvent ne pas trouver le pont autrement. Laissez désactivé à moins que votre téléviseur ne se connecte pas."
+        }
       },
       "pairing": {
         "title": "Connexion en cours",
@@ -126,12 +132,14 @@
           "lights": "Lumières",
           "pair_now": "Connecter le téléviseur maintenant",
           "bind_ip": "Lier à l'adresse IP",
-          "http_mode": "Serveur API Hue"
+          "http_mode": "Serveur API Hue",
+          "ssdp": "Annoncer aussi via SSDP"
         },
         "data_description": {
           "pair_now": "Ouvre une fenêtre de connexion de 60 secondes après l'enregistrement.",
           "bind_ip": "Laissez vide pour utiliser l'adresse IP de l'hôte HA détectée automatiquement. Renseignez une adresse IP secondaire (ex. une interface macvlan) pour que les serveurs HTTP et DTLS du pont écoutent uniquement sur cette adresse, libérant ainsi le port 80 sur l'IP principale pour Traefik ou Nginx.",
-          "http_mode": "Où l'API REST Hue est servie. Automatique : utilise le serveur web de Home Assistant lorsqu'il écoute sur le port 80 sans HTTPS (Paramètres → Système → Réseau, HA 2026.8+), sinon un serveur autonome sur le port 80. Ne changez que si le choix automatique est incorrect."
+          "http_mode": "Où l'API REST Hue est servie. Automatique : utilise le serveur web de Home Assistant lorsqu'il écoute sur le port 80 sans HTTPS (Paramètres → Système → Réseau, HA 2026.8+), sinon un serveur autonome sur le port 80. Ne changez que si le choix automatique est incorrect.",
+          "ssdp": "Pour les téléviseurs Philips de 2019 à 2021 environ (Saphi), qui peuvent ne pas trouver le pont autrement. Laissez désactivé à moins que votre téléviseur ne se connecte pas."
         }
       },
       "pairing": {

@@ -39,7 +39,7 @@ flowchart TD
 
 The integration:
 
-1. Advertises a Hue Bridge via mDNS (`_hue._tcp.local`)
+1. Advertises a Hue Bridge via mDNS (`_hue._tcp.local`), and optionally via SSDP for TVs that only look there
 2. Serves the Hue v1 REST API for pairing and configuration — on its own port-80 server, or
    through Home Assistant's web server when HA itself listens on port 80 (HA 2026.8+)
 3. Accepts DTLS-PSK connections for real-time colour streaming
@@ -142,8 +142,10 @@ first test: [docs/jointspace.md](docs/jointspace.md).
 2. Search for **Hue Entertainment Bridge**
 3. Select the Zigbee lights to include in the entertainment area (leave the colour source on its
    default unless your TV has no Ambilight+hue menu — see [above](#philips-tvs-without-ambilighthue-experimental))
-4. The pairing wizard starts a 60-second window — trigger a Hue bridge search on your TV
-5. Once paired, the integration is ready
+4. If your Philips TV dates from about 2019 to 2021 (Saphi), turn on **Announce over SSDP too**: such
+   TVs are reported to ignore mDNS
+5. The pairing wizard starts a 60-second window — trigger a Hue bridge search on your TV
+6. Once paired, the integration is ready
 
 The **Test lights** button on the device page colours the lights for 10 seconds, then puts them
 back. The colours run from red for the first light you selected, through green, to blue for the
@@ -160,6 +162,7 @@ Open **Configure** on the integration card to:
 - **Bind IP address** — bind the bridge to a specific IP address (see [Port conflicts](#port-conflicts) below)
 - **Hue API server** — *Automatic* (default), *Standalone server on port 80*, or *Home Assistant's
   web server*; see [Port conflicts](#port-conflicts) for when each applies
+- **Announce over SSDP too** — for Philips TVs that don't find the bridge via mDNS (off by default)
 
 Changes apply immediately — no restart needed. **Download diagnostics** on the same card gives a
 redacted snapshot (paired clients, engine counters, options, the latest events) to attach to bug reports.
@@ -176,7 +179,7 @@ the TV's traffic with iptables. Both are walked through in
 ## Network requirements
 
 - The TV must reach the HA host on **port 80 (TCP)** and **port 2100 (UDP)**
-- If the TV and HA are on different VLANs, **mDNS relay** must be enabled (e.g. Avahi, Unifi mDNS, or a multicast relay) — without it, the TV cannot discover the bridge
+- If the TV and HA are on different VLANs, **mDNS relay** must be enabled (e.g. Avahi, Unifi mDNS, or a multicast relay) — without it, the TV cannot discover the bridge. With SSDP turned on, the relay must pass its multicast too (239.255.255.250, UDP 1900)
 - The TV ignores the port advertised by mDNS and always connects to port 80; only the IP address from mDNS is used
 - The bridge only answers direct requests from local (non-public) addresses: don't forward its ports from the internet or put it behind a reverse proxy — Hue clients never need either
 
@@ -211,6 +214,7 @@ This pacing only covers the bridge's own traffic — it has no visibility into c
   the official container image.
 - Verify mDNS works across VLANs if the TV is on a separate network segment
 - Check HA logs for mDNS registration errors
+- On a Philips TV of about 2019 to 2021, turn on **Announce over SSDP too** under **Configure**
 
 **TV says the bulbs are connected but they barely follow, or lag a lot**
 - The TV has fallen into "classic" mode (per-light REST commands, ~4 updates/s shared by all bulbs,

@@ -17,6 +17,7 @@ from .const import (
     BRIDGE_API_VERSION,
     BRIDGE_MODEL_ID,
     BRIDGE_SW_VERSION,
+    BRIDGE_UDN_PREFIX,
     LINK_BUTTON_TIMEOUT,
 )
 from .user_store import UserStore
@@ -408,7 +409,7 @@ class HueAPIServer:
             "<modelNumber>BSB002</modelNumber>\n"
             "<modelURL>http://www.meethue.com</modelURL>\n"
             f"<serialNumber>{serial}</serialNumber>\n"
-            f"<UDN>uuid:2f402f80-da50-11e1-9b23-{serial}</UDN>\n"
+            f"<UDN>{BRIDGE_UDN_PREFIX}{serial}</UDN>\n"
             "<presentationURL>index.html</presentationURL>\n"
             "</device>\n"
             "</root>"
