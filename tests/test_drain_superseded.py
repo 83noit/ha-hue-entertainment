@@ -10,6 +10,9 @@ test_teardown_races.py.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Coroutine
+from contextvars import ContextVar
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -22,6 +25,16 @@ ChannelColor = _ent.ChannelColor
 RED = (0xFFFF, 0, 0)
 GREEN = (0, 0xFFFF, 0)
 BLUE = (0, 0, 0xFFFF)
+
+
+# The drain loop a light call comes from. Each call runs in a task of its own,
+# which inherits the context of the loop that made it.
+_drain_loop: ContextVar[asyncio.Task | None] = ContextVar("drain_loop", default=None)
+
+
+async def _as_drain_loop(coro: Coroutine[Any, Any, None]) -> None:
+    _drain_loop.set(asyncio.current_task())
+    await coro
 
 
 class Lights:
@@ -38,7 +51,7 @@ class Lights:
         return gate
 
     async def __call__(self, _domain, _service, data, blocking=True) -> None:
-        self.calls.append((asyncio.current_task(), data["entity_id"], tuple(data["rgb_color"])))
+        self.calls.append((_drain_loop.get(), data["entity_id"], tuple(data["rgb_color"])))
         if not self.holds:
             return
         gate, swallow = self.holds.pop(0)
@@ -59,7 +72,9 @@ class Lights:
 def _engine() -> tuple[EntertainmentEngine, Lights]:
     lights = Lights()
     hass = MagicMock()
-    hass.async_create_task = lambda coro: asyncio.get_running_loop().create_task(coro)
+    hass.async_create_task = lambda coro: asyncio.get_running_loop().create_task(
+        _as_drain_loop(coro)
+    )
     hass.services.async_call = lights
     hass.states.get = MagicMock(return_value=MagicMock(state="on"))
     mappings = [

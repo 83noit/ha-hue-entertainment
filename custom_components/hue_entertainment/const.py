@@ -57,6 +57,10 @@ BLACK_BELOW = 3
 JUMP_BRIGHTNESS = 64
 JUMP_CIE = 0.1
 
+# Seconds to wait for a light to take a command (some 0.2 s over Zigbee) before
+# going on with the others.
+COMMAND_TIMEOUT = 2.0
+
 # Seconds before a light whose command failed is tried again; doubles with every
 # failure in a row up to the maximum.
 RETRY_MIN = 1.0

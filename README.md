@@ -178,7 +178,7 @@ Zigbee radios handle one command per light at a time (~150–200 ms round-trip).
 
 Instead, each incoming frame writes its colour into a per-light slot (newest wins, older frames discarded). A background loop round-robins through the lights, sending one `light.turn_on` call at a time. The transition duration is set dynamically to match the measured inter-update interval, so lights fade smoothly rather than stepping. On a cut the fade is short, so the lights change with the picture.
 
-Failed commands are retried, 1 second later at first and up to 30 seconds apart.
+The loop waits up to 2 seconds for a light to answer, then moves on to the others; the slow light gets its latest colour once it responds. Failed commands are retried, 1 second later at first and up to 30 seconds apart.
 
 With 4 lights on a typical Zigbee coordinator, expect ~5–6 commands/second (~1.5 updates/light/second) with continuous smooth fading.
 

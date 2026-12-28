@@ -34,11 +34,16 @@ class Lights:
         self.calls: list[dict[str, Any]] = []
         self.states: dict[str, str] = {}
         self.failing: set[str] = set()
+        self.hanging: dict[str, asyncio.Event] = {}  # until the event is set
+        self.finished: list[str] = []
 
     async def __call__(self, _domain, service, data, blocking=True) -> None:
         self.calls.append({"service": service, **data})
+        if (gate := self.hanging.get(data["entity_id"])) is not None:
+            await gate.wait()
         if data["entity_id"] in self.failing:
             raise RuntimeError("no answer from the light")
+        self.finished.append(data["entity_id"])
 
     def to(self, light: str) -> list[dict[str, Any]]:
         return [call for call in self.calls if call["entity_id"] == light]
@@ -256,3 +261,92 @@ async def test_failed_classic_command_is_not_repeated(monkeypatch):
     engine.handle_light_command(1, {"on": True, "bri": 100})
     await asyncio.sleep(0.05)
     assert len(lights.calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# A light that does not answer
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def quick_timeout(monkeypatch):
+    monkeypatch.setattr(_ent, "COMMAND_TIMEOUT", 0.05)
+
+
+async def test_hanging_light_holds_the_others_up_only_once(quick_timeout, caplog):
+    engine, lights = await _session(2)
+    gate = lights.hanging["light.1"] = asyncio.Event()
+    for turn in range(20):
+        await _grey(engine, 50 + 10 * turn, light=1, wait=0)
+        await _grey(engine, 200 if turn % 2 else 100, light=2)
+    assert len(lights.to("light.1")) == 1  # nothing more while it hangs
+    assert len(lights.to("light.2")) >= 10
+    assert caplog.text.count("light.1 has not answered") == 1
+
+    await _grey(engine, 10, light=1)
+    lights.hanging.clear()
+    gate.set()
+    await asyncio.sleep(0.02)  # no frame needed: its latest colour is waiting
+    assert [call["brightness"] for call in lights.to("light.1")] == [50, 10]
+
+
+async def test_commands_still_go_out_one_at_a_time():
+    engine, lights = await _session(2)
+    gate = lights.hanging["light.1"] = asyncio.Event()
+    await _grey(engine, 200, light=1)
+    await _grey(engine, 200, light=2)
+    assert lights.to("light.2") == []  # well within the time limit
+    gate.set()
+    await asyncio.sleep(0.01)
+    assert len(lights.to("light.2")) == 1
+
+
+async def test_late_failure_is_retried(quick_timeout, monkeypatch):
+    monkeypatch.setattr(_ent, "RETRY_MIN", 0.02)
+    engine, lights = await _session()
+    gate = lights.hanging["light.1"] = asyncio.Event()
+    lights.failing.add("light.1")
+    await _grey(engine, 200, wait=0.1)
+    gate.set()
+    await asyncio.sleep(0.01)
+    lights.failing.clear()
+    await asyncio.sleep(0.03)
+    await _grey(engine, 200)
+    assert [call["brightness"] for call in lights.calls] == [200, 200]
+
+
+async def test_end_of_session_takes_a_hanging_command_with_it(quick_timeout):
+    """Nothing of the session may reach a light after its restore."""
+    engine, lights = await _session()
+    gate = lights.hanging["light.1"] = asyncio.Event()
+    await _grey(engine, 200, wait=0.1)
+    loop_task = engine._drain_task
+    await asyncio.wait_for(engine.async_restore_lights(), 1)
+    assert loop_task.done()
+    gate.set()
+    await asyncio.sleep(0.01)
+    assert lights.finished == []
+
+
+async def test_next_session_is_not_held_back_by_a_light_that_hung_in_the_last(quick_timeout):
+    engine, lights = await _session()
+    lights.hanging["light.1"] = asyncio.Event()
+    await _grey(engine, 200, wait=0.1)
+    await engine.async_restore_lights()
+    lights.hanging.clear()
+    await engine.async_snapshot_lights()
+    await _grey(engine, 200)
+    assert lights.finished == ["light.1"]
+
+
+async def test_classic_loop_does_not_go_idle_under_a_hanging_command(quick_timeout, monkeypatch):
+    monkeypatch.setattr(_ent, "CLASSIC_DRAIN_IDLE", 0.03)
+    engine, lights = await _session()
+    await engine.async_restore_lights()
+    gate = lights.hanging["light.1"] = asyncio.Event()
+    engine.handle_light_command(1, {"on": True})
+    await asyncio.sleep(0.2)
+    assert engine.status == "classic" and lights.finished == []
+    gate.set()
+    await asyncio.sleep(0.15)
+    assert engine.status == "idle" and lights.finished == ["light.1"]

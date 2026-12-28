@@ -25,6 +25,7 @@ from .const import (
     CIE_TOLERANCE,
     CLASSIC_DRAIN_IDLE,
     COLOR_SPACE_XY,
+    COMMAND_TIMEOUT,
     DEFAULT_SETTLE_SECONDS,
     DEFAULT_YIELD_SECONDS,
     DRAIN_STOP_TIMEOUT,
@@ -89,6 +90,8 @@ class LightMapping:
     explicit_transition: bool = False
     # Logged once per unavailable spell so the drain loop doesn't spam
     unavailable_logged: bool = False
+    # Likewise for a light that does not answer
+    slow_logged: bool = False
 
     def forget_colour(self) -> None:
         """Take the light's colour as unknown, so that the next frame is sent.
@@ -1020,8 +1023,8 @@ class EntertainmentEngine:
     async def _drain_loop(self, token: object) -> None:
         """Adaptive round-robin: send the freshest colour per light, one at a time.
 
-        Sends one blocking service call, waits for ZHA to complete, then moves
-        to the next dirty light.  This naturally adapts to the Zigbee radio's
+        Sends one blocking service call, waits for ZHA to complete (within
+        limits), then moves to the next dirty light.  This naturally adapts to the Zigbee radio's
         throughput — no timer to tune.  Lights always get the most recent colour.
         """
         mappings = list(self._mappings.values())
@@ -1047,21 +1050,22 @@ class EntertainmentEngine:
     ) -> None:
         """Run the loop until idle (classic mode), cancelled or superseded.
 
-        Cancellation is how a session's end stops this loop, but it is
-        delivered into whatever the loop is awaiting, and a light service
-        handler that swallows it makes the call return as if nothing had
-        happened. So the loop does not rely on it: before it touches anything
-        shared (the wake event, a light's slot) and after every wait, it
-        checks that it still holds the engine's drain token, and returns if
-        not. A swallowed cancellation therefore costs at most the command
-        that was in flight; the slots and the wake event are by then the
-        next loop's, and are left alone.
+        One command at a time, but a light that takes longer than
+        COMMAND_TIMEOUT to answer does not hold up the others: its call goes
+        on by itself, and the light gets nothing more until it is over.
+
+        Cancellation is how a session's end stops this loop, and it passes it
+        on to the calls under way. Before the loop touches anything shared
+        (the wake event, a light's slot) and after every wait, it also checks
+        that it still holds the engine's drain token, and returns if not: the
+        slots and the wake event are by then the next loop's.
 
         What this cannot bound: a service call that swallows the cancellation
-        and then never returns. The loop stays parked in that one call (the
-        teardown stops waiting for it after DRAIN_STOP_TIMEOUT and says so);
-        it sends nothing more, and ends if the call ever returns.
+        and then never returns. The loop stays parked waiting for that call
+        (the teardown stops waiting for it after DRAIN_STOP_TIMEOUT and says
+        so); it sends nothing more, and ends if the call ever returns.
         """
+        in_flight: dict[int, asyncio.Task[None]] = {}
         try:
             while True:
                 if self._drain_token is not token:
@@ -1072,6 +1076,10 @@ class EntertainmentEngine:
                 for mapping in mappings:
                     if not mapping.dirty:
                         continue
+                    if mapping.channel_id in in_flight:
+                        if not in_flight[mapping.channel_id].done():
+                            continue  # keeps its slot; the end of the call wakes the loop
+                        del in_flight[mapping.channel_id]
                     due = 0.0 if mapping.explicit_transition else mapping.retry_at
                     if time.monotonic() < due:
                         # Keeps its slot, where newer colours replace this one
@@ -1107,32 +1115,27 @@ class EntertainmentEngine:
                     else:
                         mapping.shown = None
                     mapping.last_sent = now
-                    try:
-                        await self._hass.services.async_call("light", service, data, blocking=True)
-                    except Exception:  # noqa: BLE001
-                        _LOGGER.debug("Failed to update %s", mapping.entity_id, exc_info=True)
-                        failed = True
-                    else:
-                        failed = False
+                    call = in_flight[mapping.channel_id] = asyncio.create_task(
+                        self._send_command(mapping, service, data, explicit, token)
+                    )
+                    await asyncio.wait({call}, timeout=COMMAND_TIMEOUT)
                     if self._drain_token is not token:
-                        # Stopped or replaced while that call was under way,
-                        # and the cancellation did not get through.
                         _LOGGER.debug("Superseded light command loop stopping")
                         return
-                    if not failed:
-                        mapping.failures = 0
-                    elif not explicit:
-                        # Again with the next frame, but not at 25 fps
-                        mapping.forget_colour()
-                        delay = min(RETRY_MIN * 2 ** min(mapping.failures, 10), RETRY_MAX)
-                        mapping.failures += 1
-                        mapping.retry_at = time.monotonic() + delay
+                    if not call.done() and not mapping.slow_logged:
+                        mapping.slow_logged = True
+                        _LOGGER.warning(
+                            "%s has not answered a command for %g s; "
+                            "going on with the other lights until it does",
+                            mapping.entity_id,
+                            COMMAND_TIMEOUT,
+                        )
                 if sent_any:
                     idle_since = None
                     continue
                 now = time.monotonic()
-                if next_due is not None:
-                    idle_since = None  # a colour is waiting
+                if next_due is not None or any(not call.done() for call in in_flight.values()):
+                    idle_since = None  # a colour is waiting, or a light has yet to answer
                 elif not self._active:
                     # Classic mode (no stream): exit once nothing has been
                     # queued for a while; the next command restarts the loop.
@@ -1151,6 +1154,41 @@ class EntertainmentEngine:
                     pass
         except asyncio.CancelledError:
             return
+        finally:
+            # No command outlives its loop: it could land after the restore.
+            unfinished = {call for call in in_flight.values() if not call.done()}
+            for call in unfinished:
+                call.cancel()
+            if unfinished:
+                await asyncio.wait(unfinished)
+
+    async def _send_command(
+        self,
+        mapping: LightMapping,
+        service: str,
+        data: dict[str, Any],
+        explicit: bool,
+        token: object,
+    ) -> None:
+        """Send one command, wait for the light to have taken it, note how it went."""
+        sent = False
+        try:
+            await self._hass.services.async_call("light", service, data, blocking=True)
+            sent = True
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("Failed to update %s", mapping.entity_id, exc_info=True)
+        finally:
+            if self._drain_token is token:  # else the light is the next loop's
+                if sent:
+                    mapping.failures = 0
+                    mapping.slow_logged = False
+                elif not explicit:
+                    # Again with the next frame, but not at 25 fps
+                    mapping.forget_colour()
+                    delay = min(RETRY_MIN * 2 ** min(mapping.failures, 10), RETRY_MAX)
+                    mapping.failures += 1
+                    mapping.retry_at = time.monotonic() + delay
+                self._wake.set()
 
     def _light_available(self, mapping: LightMapping) -> bool:
         """Skip lights HA reports as unavailable (a blocking call would stall the loop)."""
