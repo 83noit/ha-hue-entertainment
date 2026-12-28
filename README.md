@@ -51,7 +51,7 @@ The integration:
    ([experimental](#philips-tvs-without-ambilighthue-experimental))
 
 The DTLS server is a separate package, [`dtls-psk`](https://github.com/83noit/dtls-psk)
-([PyPI](https://pypi.org/project/dtls-psk/)), which grew out of this integration. Home Assistant
+([PyPI](https://pypi.org/project/dtls-psk/)). Home Assistant
 installs it together with the integration; it runs on the host's OpenSSL 3 (`libssl`), which
 Home Assistant OS and the official container image include.
 
@@ -102,14 +102,14 @@ the TV to stop, so the integration holds back until the session would have ended
 
 ## Philips TVs without Ambilight+hue (experimental)
 
-Some recent Philips TVs (the OLED909 is the reported case) no longer have the Ambilight+hue menu
+Some recent Philips TVs (the OLED909 is the reported case) have no Ambilight+hue menu
 and cannot pair with any Hue bridge. For those, the integration has a second, **experimental**
 colour source: instead of waiting for the TV to stream, Home Assistant asks the TV for its
 Ambilight colours 4 times per second over the TV's JointSpace API and drives the same lights with
 them. Choose it when adding the integration, enter the TV's address and the PIN it shows, and tell
 it in which direction each light sits. It needs no port on the Home Assistant host.
 
-It has not been run against a real TV yet. Setup, behaviour, limits and what to report from a
+It is untested on a real TV. Setup, behaviour, limits and what to report from a
 first test: [docs/jointspace.md](docs/jointspace.md).
 
 ## Requirements
@@ -225,10 +225,6 @@ This pacing only covers the bridge's own traffic — it has no visibility into c
       custom_components.hue_entertainment: debug
       dtls_psk: debug
   ```
-  Up to v0.3.4 the DTLS server logged as `custom_components.hue_entertainment.dtls_psk.server`.
-  If your configuration sets a level for that name, change it to `dtls_psk`: the old name no
-  longer matches anything, and with a default level of `warning` the server's lines (started,
-  handshake complete, session ended) are hidden.
 
 **Colours are behind / out of sync**
 - This is normal for Zigbee — the adaptive drain loop minimises lag but Zigbee throughput is the hard limit (~1.5 updates/light/second with 4 lights)

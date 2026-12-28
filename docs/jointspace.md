@@ -1,8 +1,8 @@
 # Philips TVs without Ambilight+hue (JointSpace input, experimental)
 
-Some recent Philips TVs no longer have the **Ambilight+hue** menu, so they
+Some recent Philips TVs have no **Ambilight+hue** menu, so they
 cannot pair with a Hue bridge, real or emulated. The OLED909 is the one
-reported case. These TVs still answer the JointSpace API that phone apps and
+reported case. These TVs do answer the JointSpace API that phone apps and
 Home Assistant's own Philips TV integration use, and that API can report the
 colours the Ambilight LEDs are showing.
 
