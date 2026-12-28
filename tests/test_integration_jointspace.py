@@ -621,7 +621,7 @@ async def test_diagnostics_redact_tv_credentials_and_show_the_layout(
     assert diag["entry"]["data"][CONF_TV_PASSWORD] == "**REDACTED**"
     assert diag["entry"]["options"][CONF_TV_PASSWORD] == "**REDACTED**"
     assert tv.password not in str(diag)
-    assert diag["entry"]["data"][CONF_TV_HOST] == "127.0.0.1"
+    assert diag["entry"]["data"][CONF_TV_HOST] == "**REDACTED**"
     assert diag["jointspace"]["topology"]["top"] == 6
     assert diag["jointspace"]["light_pixels"]["light.a"] == ["left:1", "left:2"]
     assert diag["jointspace"]["polls"] >= 1
