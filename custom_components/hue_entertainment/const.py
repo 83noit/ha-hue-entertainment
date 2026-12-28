@@ -52,6 +52,11 @@ BRIGHTNESS_TOLERANCE_16BIT = BRIGHTNESS_TOLERANCE * 257  # 255 * 257 == 65535
 # of which so little is 0: they would switch off, unlike the others.
 BLACK_BELOW = 3
 
+# From this far apart (0-255 scale, CIE x or y), two colours of a light are a
+# cut rather than a drift of the picture, and the light changes at once.
+JUMP_BRIGHTNESS = 64
+JUMP_CIE = 0.1
+
 # Target frame rate for light updates (Zigbee can't do much more)
 TARGET_FPS = 15
 

@@ -116,3 +116,56 @@ async def test_black_with_another_hue_is_still_black():
     engine.handle_channels([_ent.ChannelColor(1, 40000, 10000, 0)], XY)
     await asyncio.sleep(0.01)
     assert len(lights.calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# Fades
+# ---------------------------------------------------------------------------
+
+
+def _still_for(engine: EntertainmentEngine, seconds: float, light: int = 1) -> None:
+    """As if nothing had been sent to this light for that long."""
+    engine._mappings[light].last_sent -= seconds
+
+
+@pytest.mark.parametrize("space", [RGB, XY])
+async def test_cut_after_a_still_scene_is_fast(space):
+    engine, lights = await _session()
+    await _grey(engine, 50, space)
+    _still_for(engine, 3)
+    await _grey(engine, 250, space)
+    assert lights.calls[-1]["transition"] == 0.1
+
+
+async def test_cut_to_another_colour_of_the_same_brightness_is_fast():
+    engine, lights = await _session()
+    engine.handle_channels([_ent.ChannelColor(1, 40000, 20000, 50000)], XY)
+    await asyncio.sleep(0.01)
+    _still_for(engine, 3)
+    engine.handle_channels([_ent.ChannelColor(1, 10000, 5000, 50000)], XY)
+    await asyncio.sleep(0.01)
+    assert lights.calls[-1]["transition"] == 0.1
+
+
+@pytest.mark.parametrize("space", [RGB, XY])
+async def test_small_change_after_a_while_keeps_its_slow_fade(space):
+    """A slow drift of the picture sends a small step now and then: no jumps."""
+    engine, lights = await _session()
+    await _grey(engine, 50, space)
+    _still_for(engine, 1.2)
+    await _grey(engine, 70, space)
+    assert lights.calls[-1]["transition"] == 1.2
+
+
+async def test_big_change_in_a_moving_scene_fades_over_its_wait():
+    """With many lights a colour waits its turn: the fade covers that time."""
+    engine, lights = await _session()
+    await _grey(engine, 50)
+    mapping = engine._mappings[1]
+    engine.handle_channels([_ent.ChannelColor(1, 200 * 257, 0, 0)], RGB)
+    mapping.last_sent -= 0.7
+    mapping.waiting_since -= 0.7
+    engine.handle_channels([_ent.ChannelColor(1, 250 * 257, 0, 0)], RGB)  # still waiting
+    await asyncio.sleep(0.01)
+    assert lights.calls[-1]["rgb_color"] == [250, 0, 0]
+    assert lights.calls[-1]["transition"] == 0.7

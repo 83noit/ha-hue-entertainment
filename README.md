@@ -59,7 +59,7 @@ Home Assistant OS and the official container image include.
 
 - **Zero-config pairing** — config flow walks you through light selection and TV pairing
 - **Adaptive rate control** — round-robin drain loop with per-light coalescing ensures the Zigbee radio is never overloaded
-- **Dynamic transitions** — fade duration automatically matches the update interval for smooth colour changes
+- **Dynamic transitions** — fade duration automatically matches the update interval for smooth colour changes, and is short for cuts
 - **State snapshot/restore** — lights return to their previous state when entertainment mode ends
 - **Watchdog** — auto-stops if the TV disconnects or stops sending frames
 - **Classic mode fallback** — if the TV drives lights over plain REST instead of streaming, they still follow
@@ -176,7 +176,7 @@ the TV's traffic with iptables. Both are walked through in
 
 Zigbee radios handle one command per light at a time (~150–200 ms round-trip). At 25 fps input with 4 lights, naive dispatch creates a backlog that grows without bound.
 
-Instead, each incoming frame writes its colour into a per-light slot (newest wins, older frames discarded). A background loop round-robins through the lights, sending one `light.turn_on` call at a time. The transition duration is set dynamically to match the measured inter-update interval, so lights fade smoothly rather than stepping.
+Instead, each incoming frame writes its colour into a per-light slot (newest wins, older frames discarded). A background loop round-robins through the lights, sending one `light.turn_on` call at a time. The transition duration is set dynamically to match the measured inter-update interval, so lights fade smoothly rather than stepping. On a cut the fade is short, so the lights change with the picture.
 
 With 4 lights on a typical Zigbee coordinator, expect ~5–6 commands/second (~1.5 updates/light/second) with continuous smooth fading.
 

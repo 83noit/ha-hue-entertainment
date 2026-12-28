@@ -31,6 +31,8 @@ from .const import (
     HUESTREAM_CHANNEL_SIZE,
     HUESTREAM_HEADER,
     HUESTREAM_HEADER_SIZE,
+    JUMP_BRIGHTNESS,
+    JUMP_CIE,
     RESTORE_TIMEOUT,
     RESTORE_TRANSITION,
 )
@@ -75,6 +77,9 @@ class LightMapping:
     dirty: bool = False
     # Timestamp of last successful send — used to derive dynamic transition
     last_sent: float = 0.0
+    # The stream colour last sent, and since when a newer one has been waiting
+    shown: dict[str, Any] | None = field(default=None, repr=False)
+    waiting_since: float = 0.0
     # Classic mode (v1 REST): pending_data carries its own transition
     explicit_transition: bool = False
     # Logged once per unavailable spell so the drain loop doesn't spam
@@ -239,6 +244,34 @@ def _tolerance(level: int) -> int:
     if level < BLACK_BELOW * 257:
         return BRIGHTNESS_TOLERANCE_16BIT
     return min(BRIGHTNESS_TOLERANCE_16BIT, max(level // 4, 2 * 257))
+
+
+def _is_jump(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Whether two stream colours are far apart: a cut, not a drift of the picture."""
+    if abs(after["brightness"] - before["brightness"]) >= JUMP_BRIGHTNESS:
+        return True
+    for key, threshold in (("xy_color", JUMP_CIE), ("rgb_color", JUMP_BRIGHTNESS)):
+        if key in before and key in after:
+            return any(abs(a - b) >= threshold for a, b in zip(after[key], before[key]))
+    return False
+
+
+def _transition(mapping: LightMapping, data: dict[str, Any], now: float) -> float:
+    """How long a light should take to fade to a stream colour, in seconds.
+
+    The time since its last command, so that colours ramp instead of
+    stepping. But after a still scene that time says nothing about how fast
+    the picture changes now, and a cut would crawl: a colour far from the
+    last one fades only for as long as it has been waiting to be sent. While
+    the picture moves the two are about the same.
+    """
+    if mapping.last_sent <= 0:
+        return 0  # first command: snap immediately
+    interval = now - mapping.last_sent
+    if mapping.shown is not None and _is_jump(mapping.shown, data):
+        interval = min(interval, now - mapping.waiting_since)
+    # Clamp to [0.1, 2.0]s — avoid 0 (snappy) or huge
+    return min(max(round(interval, 1), 0.1), 2.0)
 
 
 def _log_teardown_failure(task: asyncio.Task[None]) -> None:
@@ -552,6 +585,7 @@ class EntertainmentEngine:
             m.pending_data = None
             m.last_r = m.last_g = m.last_b = -1
             m.last_sent = 0.0
+            m.shown = None
 
     def _ensure_drain_task(self) -> None:
         if not self._drain_running:
@@ -1046,14 +1080,10 @@ class EntertainmentEngine:
                     now = time.monotonic()
                     service = data.pop("_service", "turn_on")
                     if not explicit:
-                        # Dynamic transition: fade over the time since this
-                        # light's last update so colour ramps instead of stepping.
-                        if mapping.last_sent > 0:
-                            interval = now - mapping.last_sent
-                            # Clamp to [0.1, 2.0]s — avoid 0 (snappy) or huge (first cmd)
-                            data["transition"] = min(max(round(interval, 1), 0.1), 2.0)
-                        else:
-                            data["transition"] = 0  # first command: snap immediately
+                        data["transition"] = _transition(mapping, data, now)
+                        mapping.shown = data
+                    else:
+                        mapping.shown = None
                     mapping.last_sent = now
                     try:
                         await self._hass.services.async_call("light", service, data, blocking=True)
@@ -1221,6 +1251,8 @@ class EntertainmentEngine:
             }
 
         # Write into the slot — drain loop picks up the freshest value
+        if not mapping.dirty:
+            mapping.waiting_since = time.monotonic()
         mapping.pending_data = service_data
         mapping.dirty = True
         self._wake.set()
