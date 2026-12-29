@@ -25,6 +25,10 @@ package = false
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# respx comes with the test kit and is not used here. Its plugin imports httpx, which
+# fails the whole run if it loads before Home Assistant has put httpx2 in its place, and
+# the order plugins load in varies between installs.
+addopts = ["-p", "no:respx"]
 
 [tool.ruff]
 line-length = 100
